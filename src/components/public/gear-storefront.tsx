@@ -39,6 +39,7 @@ function ProductCardImage({
       alt={alt}
       width={320}
       height={400}
+      unoptimized={imgSrc.endsWith('.svg')}
       className="w-full h-full object-contain drop-shadow-md"
       loading="lazy"
       onError={() => {
@@ -55,6 +56,33 @@ export function GearStorefront({
   embedded = false,
   storefrontMode = 'live',
 }: GearStorefrontProps) {
+  const [activeCategory, setActiveCategory] = useState<ProductCategory>('all');
+  const [selectedSizes, setSelectedSizes] = useState<Record<string, string>>(() => {
+    const defaults: Record<string, string> = {};
+    initialProducts.forEach((p) => {
+      defaults[p.id] = p.sizes[0] || 'M';
+    });
+    return defaults;
+  });
+  const [orderModal, setOrderModal] = useState<{
+    open: boolean;
+    productName: string;
+    size: string;
+    price: number;
+    whatsappUrl: string;
+  } | null>(null);
+
+  // Close modal on Escape
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setOrderModal(null);
+    }
+    if (orderModal?.open) {
+      window.addEventListener('keydown', handleKeyDown);
+      return () => window.removeEventListener('keydown', handleKeyDown);
+    }
+  }, [orderModal?.open]);
+
   if (storefrontMode === 'coming_soon') {
     const notifyWaHref = whatsappLink(
       'Hi Rhythmzz Academy, I would like to know more about the upcoming studio dancewear and merchandise.'
@@ -102,32 +130,6 @@ export function GearStorefront({
       </section>
     );
   }
-  const [activeCategory, setActiveCategory] = useState<ProductCategory>('all');
-  const [selectedSizes, setSelectedSizes] = useState<Record<string, string>>(() => {
-    const defaults: Record<string, string> = {};
-    initialProducts.forEach((p) => {
-      defaults[p.id] = p.sizes[0] || 'M';
-    });
-    return defaults;
-  });
-  const [orderModal, setOrderModal] = useState<{
-    open: boolean;
-    productName: string;
-    size: string;
-    price: number;
-    whatsappUrl: string;
-  } | null>(null);
-
-  // Close modal on Escape
-  useEffect(() => {
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOrderModal(null);
-    }
-    if (orderModal?.open) {
-      window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
-    }
-  }, [orderModal?.open]);
 
   const filteredProducts = initialProducts.filter((product) => {
     if (activeCategory === 'all') return true;

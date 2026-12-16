@@ -11,6 +11,8 @@ import {
   coverageMonths,
   applySiblingDiscount,
   trailingMonths,
+  sumPaidForMonth,
+  monthBalanceSummary,
 } from './ledger';
 
 const p = (for_month: string | null, paid_at: string, status: string = 'confirmed') => ({
@@ -100,5 +102,37 @@ describe('trailingMonths', () => {
   it('returns count month starts, oldest first, crossing years', () => {
     const months = trailingMonths(new Date(2026, 0, 15), 3);
     expect(months.map((m) => monthKey(m))).toEqual(['2025-11', '2025-12', '2026-01']);
+  });
+});
+
+describe('partial fee balance & multi-month coverage', () => {
+  it('calculates remaining balance when confirmed partial payments exist', () => {
+    const now = new Date(2026, 7, 15);
+    const partialOnly = [
+      { amount: 1000, for_month: '2026-08-01', paid_at: '2026-08-02', status: 'confirmed' },
+      { amount: 500, for_month: '2026-08-02', paid_at: '2026-08-05', status: 'pending' },
+    ];
+    expect(sumPaidForMonth(partialOnly, '2026-08')).toBe(1000);
+
+    const summary = monthBalanceSummary(partialOnly, 2500, now);
+    expect(summary.paidAmount).toBe(1000);
+    expect(summary.balanceDue).toBe(1500);
+    expect(summary.isPartial).toBe(true);
+    expect(summary.isFullyPaid).toBe(false);
+
+    const completed = [
+      ...partialOnly,
+      { amount: 1500, for_month: '2026-08-03', paid_at: '2026-08-10', status: 'confirmed' },
+    ];
+    const doneSummary = monthBalanceSummary(completed, 2500, now);
+    expect(doneSummary.paidAmount).toBe(2500);
+    expect(doneSummary.balanceDue).toBe(0);
+    expect(doneSummary.isPartial).toBe(false);
+    expect(doneSummary.isFullyPaid).toBe(true);
+  });
+
+  it('supports half-yearly (6 months) and annual (12 months) coverage lists', () => {
+    expect(coverageMonths('half-yearly', new Date(2026, 0, 10))).toHaveLength(6);
+    expect(coverageMonths('annual', new Date(2026, 0, 10))).toHaveLength(12);
   });
 });

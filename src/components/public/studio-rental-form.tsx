@@ -29,6 +29,12 @@ export function StudioRentalForm() {
     setLoading(true);
     setError(null);
 
+    if (form.preferredTimeEnd <= form.preferredTimeStart) {
+      setError('End time must be after start time.');
+      setLoading(false);
+      return;
+    }
+
     try {
       const res = await fetch('/api/studio-rental', {
         method: 'POST',
@@ -60,7 +66,9 @@ export function StudioRentalForm() {
           </svg>
         </div>
         <h3 className="font-anton text-2xl sm:text-3xl text-ink tracking-wide mb-2">REQUEST RECEIVED</h3>
-        <p className="text-ink-2 text-sm max-w-sm mx-auto">We&apos;ll get back to you shortly to confirm your booking and slot availability.</p>
+        <p className="text-ink-2 text-sm max-w-sm mx-auto">
+          We&apos;ve notified our studio desk. Once we confirm slot availability, we&apos;ll send your PhonePe payment link on WhatsApp so you can confirm your booking instantly.
+        </p>
         <button
           onClick={() => setSuccess(false)}
           className="mt-6 text-xs font-mono font-bold uppercase tracking-wider text-bl hover:underline transition-colors"

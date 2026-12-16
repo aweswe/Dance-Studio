@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils/cn';
 import { ACADEMY } from '@/lib/utils/constants';
 import { loadRazorpayScript, openRazorpayCheckout } from '@/lib/razorpay/checkout';
-import { joinWaitlist, requestBatchSwitch, cancelBatchSwitchRequest } from '@/actions/enrollment';
+import { joinWaitlist, requestBatchSwitch, cancelBatchSwitchRequest, selectInitialBatchForPaidStudent } from '@/actions/enrollment';
 
 const PAYMENTS_ENABLED =
   process.env.NEXT_PUBLIC_PAYMENT_GATEWAY === 'razorpay'
@@ -75,11 +75,18 @@ interface StudentClassesViewProps {
     programme?: { name?: string; slug?: string } | null;
   };
   feePaid?: boolean;
+  hasConfirmedPayment?: boolean;
   programmes: LiveProgramme[];
   pendingSwitch?: PendingSwitchRequest | null;
 }
 
-export function StudentClassesView({ currentStudent, feePaid, programmes, pendingSwitch }: StudentClassesViewProps) {
+export function StudentClassesView({
+  currentStudent,
+  feePaid,
+  hasConfirmedPayment = false,
+  programmes,
+  pendingSwitch,
+}: StudentClassesViewProps) {
   const router = useRouter();
   const currentBatchId = currentStudent?.batch_id || currentStudent?.batch?.id;
   const isEnrolled = Boolean(currentBatchId);
@@ -113,6 +120,27 @@ export function StudentClassesView({ currentStudent, feePaid, programmes, pendin
     return 'Requested batch';
   }, [pendingSwitch, programmes]);
 
+  async function handleSelectBatchAlreadyPaid() {
+    if (!selectedBatch) {
+      setMessage({ type: 'err', text: 'Select a batch first.' });
+      return;
+    }
+    if (isBatchFull(selectedBatch)) {
+      setMessage({ type: 'err', text: 'This batch is full — please pick another slot or join the waitlist.' });
+      return;
+    }
+    setBusy('select-paid');
+    setMessage(null);
+    const res = await selectInitialBatchForPaidStudent(selectedBatch.id);
+    setBusy('');
+    if (res.success) {
+      setMessage({ type: 'ok', text: 'Batch confirmed! Your schedule and portal are now updated.' });
+      router.refresh();
+    } else {
+      setMessage({ type: 'err', text: res.error || 'Could not assign batch.' });
+    }
+  }
+
   async function handleEnrolPay() {
     if (!selectedProgramme || !selectedBatch) {
       setMessage({ type: 'err', text: 'Pick a programme and batch first.' });
@@ -143,6 +171,7 @@ export function StudentClassesView({ currentStudent, feePaid, programmes, pendin
             batchId: selectedBatch.id,
             plan: 'monthly',
             next: '/student/classes',
+            fromClassesView: true,
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -296,6 +325,13 @@ export function StudentClassesView({ currentStudent, feePaid, programmes, pendin
               </span>
             </div>
           </div>
+        </Card>
+      ) : hasConfirmedPayment ? (
+        <Card className="space-y-1 border-emerald-500/40 bg-emerald-500/10">
+          <p className="text-sm font-semibold text-ink">Admission / Fee Paid · Choose Your Batch</p>
+          <p className="text-sm text-ink-2">
+            Your payment is already confirmed! Pick any open programme and batch below to join immediately—no extra payment required.
+          </p>
         </Card>
       ) : (
         <Card className="space-y-1 border-bl/30 bg-bl/5">
@@ -465,9 +501,15 @@ export function StudentClassesView({ currentStudent, feePaid, programmes, pendin
 
                 {!isEnrolled && isSelected && selectedBatch && (
                   <div className="pt-2 border-t border-line space-y-2">
-                    <p className="text-xs text-ink-2">
-                      First month: <span className="font-semibold text-ink">{formatCurrency(selectedProgramme?.fees_monthly || 0)}</span>
-                    </p>
+                    {hasConfirmedPayment ? (
+                      <p className="text-xs font-semibold text-emerald-700">
+                        Fee already paid — select this batch to confirm your spot.
+                      </p>
+                    ) : (
+                      <p className="text-xs text-ink-2">
+                        First month: <span className="font-semibold text-ink">{formatCurrency(selectedProgramme?.fees_monthly || 0)}</span>
+                      </p>
+                    )}
                     {isBatchFull(selectedBatch) ? (
                       <Button
                         type="button"
@@ -477,6 +519,23 @@ export function StudentClassesView({ currentStudent, feePaid, programmes, pendin
                         onClick={() => handleWaitlist(selectedBatch.id)}
                       >
                         {busy === `wait-${selectedBatch.id}` ? 'Joining…' : 'Join waitlist'}
+                      </Button>
+                    ) : hasConfirmedPayment ? (
+                      <Button
+                        type="button"
+                        className="w-full"
+                        disabled={busy === 'select-paid'}
+                        onClick={handleSelectBatchAlreadyPaid}
+                      >
+                        {busy === 'select-paid' ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" /> Confirming Batch…
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="w-4 h-4" /> Select This Batch
+                          </>
+                        )}
                       </Button>
                     ) : (
                       <Button

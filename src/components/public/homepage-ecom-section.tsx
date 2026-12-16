@@ -114,6 +114,7 @@ export function HomepageEcomSection({
                         src={imgUrl}
                         alt={product.name}
                         fill
+                        unoptimized={imgUrl.endsWith('.svg')}
                         sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
                         className="object-cover group-hover:scale-105 transition-transform duration-300"
                       />

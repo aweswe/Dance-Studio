@@ -20,16 +20,16 @@ import { StructuredData } from '@/components/shared/structured-data';
 // Dynamic Streamed Sections with Lazy Loading Skeletons
 import { DanziaTestimonialsSection } from '@/components/public/danzia-testimonials-section';
 import { FAQSection } from '@/components/public/faq-section';
-// import { HomepageEcomSection } from '@/components/public/homepage-ecom-section';
+import { HomepageEcomSection } from '@/components/public/homepage-ecom-section';
 import { ReelsStrip } from '@/components/public/reels-strip';
 import {
   ReelsStripSkeleton,
-  // HomepageEcomSkeleton,
+  HomepageEcomSkeleton,
   FAQSectionSkeleton,
 } from '@/components/public/homepage-skeletons';
 import { DEFAULT_STATS, getHomepageContentBundle } from '@/data/content';
 import { getHomepageReels } from '@/data/reels';
-// import { getProducts } from '@/data/products';
+import { getProducts } from '@/data/products';
 
 export const metadata: Metadata = {
   alternates: { canonical: SITE_URL },
@@ -43,8 +43,7 @@ async function AsyncReelsSection() {
   return <ReelsStrip reels={reels} />;
 }
 
-/** Async Streamed Section: Studio Gear & Merch Store (Lazy Loaded - Temporarily Commented Out) */
-/*
+/** Async Streamed Section: Studio Gear & Merch Store (Lazy Loaded) */
 async function AsyncEcomSection() {
   const [products, contentBundle] = await Promise.all([
     getProducts(),
@@ -52,7 +51,6 @@ async function AsyncEcomSection() {
   ]);
   return <HomepageEcomSection mode={contentBundle.storefrontMode} products={products} />;
 }
-*/
 
 
 
@@ -63,11 +61,16 @@ async function AsyncFAQSection() {
 }
 
 export default async function HomePage(props: {
-  searchParams?: Promise<{ code?: string; error?: string }>;
+  searchParams?: Promise<{ code?: string; token_hash?: string; type?: string; next?: string; error?: string }>;
 }) {
   const searchParams = props.searchParams ? await props.searchParams : {};
-  if (searchParams?.code) {
-    redirect(`/api/auth/callback?code=${encodeURIComponent(searchParams.code)}`);
+  if (searchParams?.code || searchParams?.token_hash) {
+    const cb = new URLSearchParams();
+    if (searchParams.code) cb.set('code', searchParams.code);
+    if (searchParams.token_hash) cb.set('token_hash', searchParams.token_hash);
+    if (searchParams.type) cb.set('type', searchParams.type);
+    if (searchParams.next) cb.set('next', searchParams.next);
+    redirect(`/api/auth/callback?${cb.toString()}`);
   }
 
   return (
@@ -90,11 +93,9 @@ export default async function HomePage(props: {
 
       <CorporateCollaborationsStrip />
 
-      {/* Temporarily commented out until studio gear launch
       <Suspense fallback={<HomepageEcomSkeleton />}>
         <AsyncEcomSection />
       </Suspense>
-      */}
 
       <Suspense fallback={<FAQSectionSkeleton />}>
         <AsyncFAQSection />

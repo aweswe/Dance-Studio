@@ -7,11 +7,12 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Modal } from '@/components/ui/modal'
 import { ConfirmModal } from '@/components/ui/confirm-modal'
-import { Plus, Mail, Phone, Trash2, Copy, Link2, MessageCircle, CheckCircle2 } from 'lucide-react'
+import { Plus, Mail, Phone, Trash2, Copy, Link2, MessageCircle, CheckCircle2, Pencil } from 'lucide-react'
 import { useRouter } from 'next/navigation'
-import { createInstructor, linkInstructorAuth, deleteInstructor } from '@/actions/instructors'
+import { createInstructor, updateInstructor, linkInstructorAuth, deleteInstructor } from '@/actions/instructors'
+import { SITE_URL } from '@/lib/utils/constants'
 
-const PORTAL_URL = 'https://rhythmzzdance.com/login'
+const PORTAL_URL = `${SITE_URL}/login`
 
 function buildWhatsAppInvite(name: string, email?: string | null) {
   const emailLine = email ? `\n📧 Login email: ${email}` : ''
@@ -24,6 +25,16 @@ export function InstructorManager({ initialInstructors }: { initialInstructors: 
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [pendingDelete, setPendingDelete] = useState<any | null>(null)
+  const [editingInstructor, setEditingInstructor] = useState<any | null>(null)
+  const [editForm, setEditForm] = useState({
+    name: '',
+    role: '',
+    bio: '',
+    certifications: '',
+    email: '',
+    phone: '',
+    isActive: true,
+  })
   const [inviteInfo, setInviteInfo] = useState<{ name: string; phone?: string; email?: string } | null>(null)
   const [copied, setCopied] = useState(false)
   const [cardCopied, setCardCopied] = useState<string | null>(null) // instructor id
@@ -82,6 +93,47 @@ export function InstructorManager({ initialInstructors }: { initialInstructors: 
     await navigator.clipboard.writeText(msg)
     setCardCopied(instructor.id)
     setTimeout(() => setCardCopied(null), 2000)
+  }
+
+  const openEdit = (instructor: any) => {
+    setEditingInstructor(instructor)
+    setEditForm({
+      name: instructor.name ?? '',
+      role: instructor.role ?? '',
+      bio: instructor.bio ?? '',
+      certifications: Array.isArray(instructor.certifications)
+        ? instructor.certifications.join(', ')
+        : '',
+      email: instructor.email ?? '',
+      phone: instructor.phone ?? '',
+      isActive: instructor.is_active !== false,
+    })
+  }
+
+  const submitEdit = async () => {
+    if (!editingInstructor) return
+    setBusy(true)
+    setFeedback(null)
+    const res = await updateInstructor(editingInstructor.id, {
+      name: editForm.name,
+      role: editForm.role,
+      bio: editForm.bio,
+      certifications: editForm.certifications
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+      email: editForm.email,
+      phone: editForm.phone,
+      isActive: editForm.isActive,
+    })
+    setBusy(false)
+    if (res.success) {
+      setFeedback({ ok: true, text: `Updated "${editForm.name}" — existing login & batch assignments preserved.` })
+      setEditingInstructor(null)
+      router.refresh()
+    } else {
+      setFeedback({ ok: false, text: res.error ?? 'Could not update instructor' })
+    }
   }
 
   const confirmDelete = async () => {
@@ -178,12 +230,21 @@ export function InstructorManager({ initialInstructors }: { initialInstructors: 
                 </div>
               </div>
               <div className="flex items-center gap-1">
+                {/* Edit profile */}
+                <button
+                  type="button"
+                  title="Edit instructor profile"
+                  onClick={() => openEdit(instructor)}
+                  className="p-2 rounded-md text-ink-3 hover:text-bl hover:bg-bl/10 transition-colors cursor-pointer"
+                >
+                  <Pencil size={15} />
+                </button>
                 {/* Permanent invite copy icon — always visible, never disappears */}
                 <button
                   type="button"
                   title="Copy WhatsApp invite message"
                   onClick={() => copyCardInvite(instructor)}
-                  className="p-2 rounded-md text-ink-3 hover:text-bl hover:bg-bl/10 transition-colors"
+                  className="p-2 rounded-md text-ink-3 hover:text-bl hover:bg-bl/10 transition-colors cursor-pointer"
                 >
                   {cardCopied === instructor.id
                     ? <CheckCircle2 size={15} className="text-green" />
@@ -288,6 +349,84 @@ export function InstructorManager({ initialInstructors }: { initialInstructors: 
               {busy ? 'Adding...' : 'Add Instructor'}
             </Button>
             <Button variant="outline" onClick={() => setIsOpen(false)}>Cancel</Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={!!editingInstructor}
+        onClose={() => setEditingInstructor(null)}
+        title={`Edit Instructor${editingInstructor ? ` — ${editingInstructor.name}` : ''}`}
+        size="lg"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-ink-3 bg-canvas-muted rounded-md px-3 py-2 border border-line">
+            Updates profile, contact info, or active status in place without affecting assigned batches or portal login credentials.
+          </p>
+          <div>
+            <label className="block text-sm text-ink-2 mb-1">Name *</label>
+            <Input
+              value={editForm.name}
+              onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="block text-sm text-ink-2 mb-1">Role / Title</label>
+            <Input
+              placeholder="e.g., Classical & Hip-Hop Faculty"
+              value={editForm.role}
+              onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="block text-sm text-ink-2 mb-1">Bio</label>
+            <textarea
+              className="w-full h-24 bg-surface border border-line-strong rounded-control px-4 py-3 text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:border-bl/50 focus:ring-1 focus:ring-bl/20 transition-all resize-none"
+              value={editForm.bio}
+              onChange={(e) => setEditForm({ ...editForm, bio: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="block text-sm text-ink-2 mb-1">Certifications (comma-separated)</label>
+            <textarea
+              className="w-full h-16 bg-surface border border-line-strong rounded-control px-4 py-3 text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:border-bl/50 focus:ring-1 focus:ring-bl/20 transition-all resize-none"
+              value={editForm.certifications}
+              onChange={(e) => setEditForm({ ...editForm, certifications: e.target.value })}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm text-ink-2 mb-1">Login Email</label>
+              <Input
+                type="email"
+                value={editForm.email}
+                onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block text-sm text-ink-2 mb-1">Phone</label>
+              <Input
+                value={editForm.phone}
+                onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+              />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-sm text-ink cursor-pointer">
+            <input
+              type="checkbox"
+              checked={editForm.isActive}
+              onChange={(e) => setEditForm({ ...editForm, isActive: e.target.checked })}
+              className="rounded border-line"
+            />
+            Active Faculty Member
+          </label>
+          <div className="flex gap-3 pt-2">
+            <Button onClick={submitEdit} disabled={busy || !editForm.name.trim()}>
+              {busy ? 'Saving...' : 'Save Changes'}
+            </Button>
+            <Button variant="outline" onClick={() => setEditingInstructor(null)}>
+              Cancel
+            </Button>
           </div>
         </div>
       </Modal>

@@ -50,5 +50,7 @@ supabase/.branches/
 *.mp4
 !public/videos/
 !public/videos/**
+!public/reels/
+!public/reels/**
 kuchipudi /
 extracted_assets/

@@ -17,6 +17,8 @@ export default async function InstructorTermsPortalPage() {
   if (!user) redirect(ROUTES.adminLogin);
 
   const instructor = await getLinkedInstructor(supabase, user);
+  const acceptedAt = user?.user_metadata?.terms_accepted_at as string | undefined;
+  const acceptedVersion = (user?.user_metadata?.terms_version as string | undefined) || 'Current';
 
   return (
     <div className="space-y-8 max-w-4xl mx-auto">
@@ -25,6 +27,18 @@ export default async function InstructorTermsPortalPage() {
         title="Instructor Terms & Conditions"
         description="Effective Date: 1st November 2026 · Applicable to all instructors, trainers, and guest faculty."
       />
+
+      {acceptedAt && (
+        <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Digitally accepted on{' '}
+            {new Date(acceptedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
+          </span>
+          <span className="font-mono text-xs bg-emerald-200/70 px-2 py-0.5 rounded">
+            Version {acceptedVersion}
+          </span>
+        </div>
+      )}
 
       {/* Overview Card */}
       <div className="p-5 rounded-lg border-2 border-slate-200 bg-white space-y-3 shadow-sm">

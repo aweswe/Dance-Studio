@@ -126,8 +126,9 @@ export async function updateProfile(input: ProfileData) {
 }
 
 /**
- * Completes student phone registration after Email / Google / phone login.
- * Creates a pending row (not active) until payment or staff confirm.
+ * Completes student phone registration after Email / Google / OTP login.
+ * Reconciles existing active/paid student records by email or phone before creating a pending row,
+ * and auto-links any confirmed PhonePe payment_orders that match this phone/email.
  */
 export async function completeStudentOnboarding(phone: string, name?: string) {
   const supabase = await createServerSupabase();
@@ -138,58 +139,320 @@ export async function completeStudentOnboarding(phone: string, name?: string) {
 
   const cleaned = normalizeIndianPhone(phone);
   if (!/^[6-9]\d{9}$/.test(cleaned)) {
-    return { success: false, error: 'Please enter a valid 10-digit mobile number (allows 0, +91, e.g. +91 90529 80859 or 09052980859)' };
+    return {
+      success: false,
+      error: 'Please enter a valid 10-digit mobile number (allows 0, +91, e.g. +91 90529 80859 or 09052980859)',
+    };
   }
 
   const admin = createAdminSupabase();
 
-  await (admin as any).from('users').upsert({
-    id: user.id,
-    role: 'student',
-  });
+  // Preserve admin/instructor roles if a staff account happens to call onboarding
+  const { data: existingUser } = await (admin as any)
+    .from('users')
+    .select('role')
+    .eq('id', user.id)
+    .maybeSingle();
 
-  const { data: byAuth } = await (admin as any)
+  if (!existingUser?.role) {
+    await (admin as any).from('users').upsert({ id: user.id, role: 'student' });
+  }
+
+  const orConditions = [
+    `auth_id.eq.${user.id}`,
+    `phone.eq.${cleaned}`,
+    user.email ? `email.ilike.${user.email}` : null,
+  ]
+    .filter(Boolean)
+    .join(',');
+
+  const { data: candidates } = await (admin as any)
     .from('students')
-    .select('id, auth_id, name, phone, email')
-    .eq('auth_id', user.id)
-    .limit(20);
+    .select('*')
+    .or(orConditions)
+    .order('created_at', { ascending: false })
+    .limit(30);
 
-  const studentName = name || user.user_metadata?.full_name || user.user_metadata?.name || 'Dance Student';
+  const rows: any[] = (candidates || []).filter((r: any) => r.status !== 'left');
 
-  if (byAuth && byAuth.length > 0) {
-    await (admin as any).from('students').update({
-      phone: cleaned,
-      email: user.email || byAuth[0].email || null,
-      name: studentName,
-    }).eq('id', byAuth[0].id);
-  } else {
-    const { data: phoneMatches } = await (admin as any)
+  // Prefer active/batch-assigned/paid student row over empty pending shells
+  const primary =
+    rows.find((r) => r.batch_id && r.status === 'active') ||
+    rows.find((r) => r.batch_id) ||
+    rows.find((r) => r.programme_id) ||
+    rows.find((r) => r.status === 'active') ||
+    rows.find((r) => r.auth_id === user.id) ||
+    rows[0] ||
+    null;
+
+  const fallbackName =
+    name?.trim() ||
+    user.user_metadata?.full_name ||
+    user.user_metadata?.name ||
+    'Dance Student';
+
+  let studentId: string | null = primary?.id ?? null;
+
+  if (primary) {
+    const resolvedName =
+      primary.name && primary.name !== 'Dance Student'
+        ? primary.name
+        : fallbackName;
+
+    await (admin as any)
       .from('students')
-      .select('id, auth_id')
-      .eq('phone', cleaned);
+      .update({
+        auth_id: user.id,
+        phone: cleaned,
+        email: user.email || primary.email || null,
+        name: resolvedName,
+      })
+      .eq('id', primary.id);
 
-    const unlinked = (phoneMatches || []).find((r: any) => !r.auth_id);
-    if (unlinked) {
-      await (admin as any).from('students').update({
+    // Sync any remaining unlinked matching records (e.g. sibling/secondary) cleanly
+    const otherUnlinkedIds = rows
+      .filter((r) => r.id !== primary.id && !r.auth_id && r.phone === cleaned)
+      .map((r) => r.id);
+    if (otherUnlinkedIds.length > 0) {
+      await (admin as any)
+        .from('students')
+        .update({ auth_id: user.id })
+        .in('id', otherUnlinkedIds);
+    }
+  } else {
+    const { data: created } = await (admin as any)
+      .from('students')
+      .insert({
         auth_id: user.id,
-        email: user.email || null,
-        name: studentName,
-      }).eq('id', unlinked.id);
-    } else if (phoneMatches && phoneMatches.length > 0) {
-      await (admin as any).from('students').update({
-        auth_id: user.id,
-      }).eq('id', phoneMatches[0].id);
-    } else {
-      await (admin as any).from('students').insert({
-        auth_id: user.id,
-        name: studentName,
+        name: fallbackName,
         phone: cleaned,
         email: user.email || null,
         status: 'pending',
-      });
+      })
+      .select('id')
+      .single();
+    studentId = created?.id ?? null;
+  }
+
+  // Reconcile any confirmed PhonePe payment_orders matching this phone/email that weren't linked yet
+  try {
+    const orderOr = [
+      `student_phone.ilike.%${cleaned}%`,
+      user.email ? `student_email.ilike.${user.email}` : null,
+    ]
+      .filter(Boolean)
+      .join(',');
+
+    const { data: paidOrders } = await (admin as any)
+      .from('payment_orders')
+      .select('id, razorpay_order_id, batch_id, programme_id, student_id')
+      .eq('status', 'webhook_processed')
+      .or(orderOr)
+      .order('created_at', { ascending: false })
+      .limit(5);
+
+    if (studentId && Array.isArray(paidOrders) && paidOrders.length > 0) {
+      const bestOrder = paidOrders.find((o: any) => o.batch_id) || paidOrders[0];
+      const { data: stuCheck } = await (admin as any)
+        .from('students')
+        .select('id, batch_id, programme_id, status')
+        .eq('id', studentId)
+        .maybeSingle();
+
+      if (stuCheck && (!stuCheck.batch_id || stuCheck.status === 'pending')) {
+        const stuPatch: Record<string, unknown> = { status: 'active' };
+        if (!stuCheck.batch_id && bestOrder.batch_id) stuPatch.batch_id = bestOrder.batch_id;
+        if (!stuCheck.programme_id && bestOrder.programme_id) stuPatch.programme_id = bestOrder.programme_id;
+        await (admin as any).from('students').update(stuPatch).eq('id', studentId);
+      }
+
+      const unlinkedOrderIds = paidOrders.filter((o: any) => !o.student_id).map((o: any) => o.id);
+      if (unlinkedOrderIds.length > 0) {
+        await (admin as any)
+          .from('payment_orders')
+          .update({ student_id: studentId })
+          .in('id', unlinkedOrderIds);
+      }
     }
+  } catch (reconcileErr) {
+    console.warn('completeStudentOnboarding order reconciliation warning:', reconcileErr);
   }
 
   revalidatePath('/student');
-  return { success: true };
+  revalidatePath('/student/classes');
+  revalidatePath('/student/fees');
+  return { success: true, studentId };
+}
+
+/**
+ * Resolves the post-login portal route based on role (Admin -> Instructor -> Student)
+ * and links pre-registered instructor emails automatically on first login.
+ */
+export async function resolvePostLoginDestination() {
+  const supabase = await createServerSupabase();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { destination: '/login', role: null as string | null };
+
+  const admin = createAdminSupabase();
+  const { data: profile } = await (admin as any)
+    .from('users')
+    .select('role')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  let role: string | null = profile?.role ?? null;
+
+  if (!role && user.email) {
+    const { data: inst } = await (admin as any)
+      .from('instructors')
+      .select('id, auth_id')
+      .ilike('email', user.email)
+      .maybeSingle();
+
+    if (inst) {
+      role = 'instructor';
+      await (admin as any).from('users').upsert({ id: user.id, role: 'instructor' });
+      if (!inst.auth_id) {
+        await (admin as any).from('instructors').update({ auth_id: user.id }).eq('id', inst.id);
+      }
+    }
+  }
+
+  if (role === 'admin') {
+    return { destination: '/admin', role: 'admin' };
+  }
+  if (role === 'instructor') {
+    return { destination: '/instructor', role: 'instructor' };
+  }
+
+  const { getCurrentStudent } = await import('@/lib/auth/student');
+  const { student } = await getCurrentStudent();
+  if (!student?.phone) {
+    return { destination: '/login?step=phone', role: 'student', needsPhone: true };
+  }
+  return { destination: '/student', role: 'student', needsPhone: false };
+}
+
+/**
+ * Post-payment password + Terms onboarding for newly enrolled students on /enrol/success.
+ * Reads the signed `rhy_post_pay` cookie set during PhonePe verification.
+ */
+export async function completePostPaymentSetup(input: {
+  email?: string;
+  password: string;
+  acceptTerms: boolean;
+}) {
+  const { cookies } = await import('next/headers');
+  const { POST_PAY_COOKIE, verifyPostPayToken } = await import('@/lib/payments/post-pay-token');
+  const { TERMS_VERSION } = await import('@/lib/terms/content');
+
+  if (!input.acceptTerms) {
+    return { success: false, error: 'Please read and accept the Terms & Conditions to continue.' };
+  }
+  if (!input.password || input.password.length < 6) {
+    return { success: false, error: 'Password must be at least 6 characters.' };
+  }
+
+  const cookieStore = await cookies();
+  const rawToken = cookieStore.get(POST_PAY_COOKIE)?.value;
+  const payload = verifyPostPayToken(rawToken);
+
+  if (!payload || !payload.orderId) {
+    return {
+      success: false,
+      error: 'Your payment verification session expired. Please use Forgot Password or Sign Up on the Login page with your registered email.',
+    };
+  }
+
+  const admin = createAdminSupabase();
+  const { data: order } = await (admin as any)
+    .from('payment_orders')
+    .select('id, student_id, student_name, student_phone, student_email')
+    .eq('razorpay_order_id', payload.orderId)
+    .maybeSingle();
+
+  const targetStudentId = payload.studentId || order?.student_id;
+  if (!targetStudentId) {
+    return { success: false, error: 'Student account was not linked yet. Please sign up on the Login page.' };
+  }
+
+  const { data: student } = await (admin as any)
+    .from('students')
+    .select('id, name, phone, email, auth_id')
+    .eq('id', targetStudentId)
+    .maybeSingle();
+
+  if (!student) {
+    return { success: false, error: 'Student record not found.' };
+  }
+
+  const resolvedEmail = (input.email?.trim() || student.email || order?.student_email || '').toLowerCase();
+  if (!resolvedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedEmail)) {
+    return { success: false, error: 'Please enter a valid email address for your portal login.' };
+  }
+
+  const acceptedAt = new Date().toISOString();
+  const userMetadataPatch = {
+    full_name: student.name,
+    phone: student.phone ? `+91${student.phone.replace(/\D/g, '').slice(-10)}` : undefined,
+    terms_accepted_at: acceptedAt,
+    terms_version: TERMS_VERSION,
+    terms_role: 'student',
+  };
+
+  let authId: string | null = student.auth_id ?? null;
+
+  if (authId) {
+    const { error: updErr } = await admin.auth.admin.updateUserById(authId, {
+      email: resolvedEmail,
+      password: input.password,
+      email_confirm: true,
+      user_metadata: userMetadataPatch,
+    });
+    if (updErr) return { success: false, error: updErr.message };
+  } else {
+    const { data: created, error: createErr } = await admin.auth.admin.createUser({
+      email: resolvedEmail,
+      password: input.password,
+      email_confirm: true,
+      user_metadata: userMetadataPatch,
+    });
+
+    if (!createErr && created.user) {
+      authId = created.user.id;
+    } else if (createErr?.message?.toLowerCase().includes('already')) {
+      const { data: listRes } = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
+      const existingAuth = listRes?.users?.find(
+        (u) => u.email?.toLowerCase() === resolvedEmail,
+      );
+      if (!existingAuth) {
+        return { success: false, error: createErr.message };
+      }
+      authId = existingAuth.id;
+      const { error: updErr } = await admin.auth.admin.updateUserById(authId, {
+        password: input.password,
+        email_confirm: true,
+        user_metadata: {
+          ...(existingAuth.user_metadata || {}),
+          ...userMetadataPatch,
+        },
+      });
+      if (updErr) return { success: false, error: updErr.message };
+    } else {
+      return { success: false, error: createErr?.message || 'Could not create portal login' };
+    }
+  }
+
+  if (authId) {
+    await (admin as any).from('users').upsert({ id: authId, role: 'student' });
+    await (admin as any)
+      .from('students')
+      .update({ auth_id: authId, email: resolvedEmail })
+      .eq('id', student.id);
+  }
+
+  revalidatePath('/student');
+  return { success: true, email: resolvedEmail };
 }

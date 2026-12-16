@@ -23,6 +23,7 @@ import {
   ExternalLink,
   DoorOpen,
   ShoppingBag,
+  Sparkles,
 } from 'lucide-react'
 import { useState } from 'react'
 import { triggerActionLoader } from '@/components/shared/navigation-progress'
@@ -40,6 +41,7 @@ const navGroups = [
       { name: 'Students', href: '/admin/students', icon: Users },
       { name: 'Classes', href: '/admin/classes', icon: GraduationCap },
       { name: 'Instructors', href: '/admin/instructors', icon: UserCircle },
+      { name: 'Trainer Apps', href: '/admin/trainer-applications', icon: Sparkles },
     ],
   },
   {

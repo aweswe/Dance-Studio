@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { checkPhonePeStatus, getPhonePeConfig } from '@/lib/phonepe/client';
+import { provisionStudentFromOrder } from '@/lib/payments/fulfill-order';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,6 +15,18 @@ export async function GET(req: Request) {
 
     const config = getPhonePeConfig();
     const result = await checkPhonePeStatus(id, config);
+
+    if (result.success && result.code === 'PAYMENT_SUCCESS') {
+      const txnId = result.data?.transactionId || null;
+      const fulfilled = await provisionStudentFromOrder({
+        orderId: id,
+        paymentId: txnId,
+        phonepeTransactionId: txnId,
+        gatewayProvider: 'phonepe',
+        webhookPayload: result,
+      });
+      return NextResponse.json({ ...result, fulfilled });
+    }
 
     return NextResponse.json(result);
   } catch (error) {

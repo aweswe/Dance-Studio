@@ -640,6 +640,8 @@ export type Database = {
           phone: string | null
           photo_url: string | null
           role: string | null
+          terms_accepted_at: string | null
+          terms_version: string | null
           updated_at: string | null
         }
         Insert: {
@@ -654,6 +656,8 @@ export type Database = {
           phone?: string | null
           photo_url?: string | null
           role?: string | null
+          terms_accepted_at?: string | null
+          terms_version?: string | null
           updated_at?: string | null
         }
         Update: {
@@ -668,6 +672,8 @@ export type Database = {
           phone?: string | null
           photo_url?: string | null
           role?: string | null
+          terms_accepted_at?: string | null
+          terms_version?: string | null
           updated_at?: string | null
         }
         Relationships: []
@@ -986,6 +992,8 @@ export type Database = {
           programme_id: string | null
           status: string | null
           student_id_display: string | null
+          terms_accepted_at: string | null
+          terms_version: string | null
           updated_at: string | null
         }
         Insert: {
@@ -1002,6 +1010,8 @@ export type Database = {
           programme_id?: string | null
           status?: string | null
           student_id_display?: string | null
+          terms_accepted_at?: string | null
+          terms_version?: string | null
           updated_at?: string | null
         }
         Update: {
@@ -1018,6 +1028,8 @@ export type Database = {
           programme_id?: string | null
           status?: string | null
           student_id_display?: string | null
+          terms_accepted_at?: string | null
+          terms_version?: string | null
           updated_at?: string | null
         }
         Relationships: [

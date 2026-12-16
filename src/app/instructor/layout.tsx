@@ -2,6 +2,7 @@ import { createServerSupabase } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
 import { getLinkedInstructor } from "@/lib/auth/instructor";
 import { PortalShell } from "@/components/portal/portal-shell";
+import { TermsPortalGate } from "@/components/auth/terms-portal-gate";
 import { ROUTES } from "@/lib/utils/constants";
 import { GsapProvider } from "@/components/motion/gsap-provider";
 
@@ -32,6 +33,16 @@ export default async function InstructorLayout({
   }
 
   const name = instructorData?.name || (profile?.role === "admin" ? "Admin (Instructor View)" : (user.email?.split("@")[0] || "Instructor"));
+
+  if (profile?.role !== "admin" && !user.user_metadata?.terms_accepted_at) {
+    return (
+      <TermsPortalGate
+        role="instructor"
+        userName={name}
+        returnTo="/instructor"
+      />
+    );
+  }
 
   return (
     <PortalShell role="instructor" name={name}>

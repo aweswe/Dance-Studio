@@ -21,9 +21,11 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
   const { student: currentStudent, user } = await getCurrentStudent();
   const adminSupabase = createAdminSupabase();
 
-  const { data: payment } = await adminSupabase
+  const { data: payment } = await (adminSupabase as any)
     .from("fee_payments")
-    .select("id, amount, source, notes, paid_at, for_month, receipt_number, student:students(id, name, phone, auth_id, programme:programmes(name))")
+    .select(
+      "id, amount, source, notes, paid_at, for_month, status, receipt_number, phonepe_transaction_id, razorpay_payment_id, student:students(id, name, phone, auth_id, programme:programmes(name), batch:batches(name, days, time_start))",
+    )
     .eq("id", id)
     .single();
 
@@ -31,17 +33,19 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
   if (!p || !p.student) redirect(ROUTES.home);
 
   // Allow paying student, demo student preview, or admin
+  let isAdminViewer = false;
   const isOwner = currentStudent?.id === p.student.id || (user && p.student.auth_id === user.id);
-  if (!isOwner) {
-    if (user) {
-      const { data: viewerRole } = await adminSupabase.from("users").select("role").eq("id", user.id).single();
-      if ((viewerRole as any)?.role !== "admin") {
-        redirect(ROUTES.home);
-      }
-    } else {
-      redirect(ROUTES.login);
-    }
+  if (user) {
+    const { data: viewerRole } = await adminSupabase.from("users").select("role").eq("id", user.id).single();
+    isAdminViewer = (viewerRole as any)?.role === "admin";
   }
+  if (!isOwner && !isAdminViewer) {
+    if (user) redirect(ROUTES.home);
+    else redirect(ROUTES.login);
+  }
+
+  const backHref = isAdminViewer ? "/admin/fees" : `${ROUTES.student}/fees`;
+  const txnRef = p.phonepe_transaction_id || p.razorpay_payment_id || null;
 
   const sourceLabel =
     p.source === "phonepe"
@@ -55,7 +59,13 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
   return (
     <main className="min-h-screen bg-slate-100 py-12 px-4 print:py-0 print:px-0 print:bg-white">
       <div className="max-w-2xl mx-auto">
-        <div className="mb-6 flex justify-end print:hidden">
+        <div className="mb-6 flex items-center justify-between gap-4 print:hidden">
+          <a
+            href={backHref}
+            className="text-sm font-semibold text-slate-700 hover:text-slate-950 underline underline-offset-4"
+          >
+            &larr; Back to Fees
+          </a>
           <PrintButton />
         </div>
 
@@ -96,6 +106,17 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
                   <td className="px-5 py-3.5 text-slate-700 font-bold bg-slate-50">Programme</td>
                   <td className="px-5 py-3.5 text-slate-950 font-semibold">{p.student.programme?.name || "—"}</td>
                 </tr>
+                {p.student.batch?.name && (
+                  <tr>
+                    <td className="px-5 py-3.5 text-slate-700 font-bold bg-slate-50">Batch</td>
+                    <td className="px-5 py-3.5 text-slate-950 font-semibold">
+                      {p.student.batch.name}
+                      {Array.isArray(p.student.batch.days) && p.student.batch.days.length > 0
+                        ? ` (${p.student.batch.days.join(", ")})`
+                        : ""}
+                    </td>
+                  </tr>
+                )}
                 <tr>
                   <td className="px-5 py-3.5 text-slate-700 font-bold bg-slate-50">Covers Month</td>
                   <td className="px-5 py-3.5 text-slate-950 font-semibold">{monthLabel(p.for_month, p.paid_at)}</td>
@@ -104,6 +125,12 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
                   <td className="px-5 py-3.5 text-slate-700 font-bold bg-slate-50">Payment Method</td>
                   <td className="px-5 py-3.5 text-slate-950 font-semibold">{sourceLabel}</td>
                 </tr>
+                {txnRef && (
+                  <tr>
+                    <td className="px-5 py-3.5 text-slate-700 font-bold bg-slate-50">Transaction ID</td>
+                    <td className="px-5 py-3.5 text-slate-950 font-mono text-xs">{txnRef}</td>
+                  </tr>
+                )}
                 {p.notes && (
                   <tr>
                     <td className="px-5 py-3.5 text-slate-700 font-bold bg-slate-50">Notes</td>

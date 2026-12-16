@@ -19,6 +19,16 @@ export function isWhatsAppConfigured(): boolean {
   return Boolean(process.env.WHATSAPP_API_KEY);
 }
 
+function resolveWhatsAppProvider(): string {
+  if (process.env.WHATSAPP_PROVIDER) {
+    return process.env.WHATSAPP_PROVIDER.toLowerCase();
+  }
+  if (process.env.WHATSAPP_API_URL?.toLowerCase().includes("wati.io")) {
+    return "wati";
+  }
+  return "interakt";
+}
+
 /**
  * Send a WhatsApp template message to a phone number.
  * When no API key is set, returns mocked: true and success: false so
@@ -27,7 +37,7 @@ export function isWhatsAppConfigured(): boolean {
 export async function sendWhatsAppTemplate(
   params: SendTemplateParams,
 ): Promise<SendResult> {
-  const provider = process.env.WHATSAPP_PROVIDER || "interakt";
+  const provider = resolveWhatsAppProvider();
 
   if (!process.env.WHATSAPP_API_KEY) {
     console.log("[WhatsApp Mock]", provider, params.templateName, params.phone);
@@ -42,20 +52,8 @@ export async function sendWhatsAppTemplate(
     if (provider === "interakt") {
       return await sendViaInterakt(params);
     }
-    // NOTE: WATI automation is disabled in favor of manual WhatsApp Business support.
-    // Kept commented out for future reference — do not remove.
-    /*
     if (provider === "wati") {
       return await sendViaWati(params);
-    }
-    */
-    if (provider === "wati") {
-      console.log("[WhatsApp WATI disabled]", params.templateName, params.phone);
-      return {
-        success: false,
-        mocked: true,
-        error: "WATI automation is currently commented out/disabled in favor of manual WhatsApp Business help.",
-      };
     }
     console.warn(`Unknown WhatsApp provider: ${provider}. Logging message.`);
     return {
@@ -70,6 +68,16 @@ export async function sendWhatsAppTemplate(
       error: error instanceof Error ? error.message : "Unknown error",
     };
   }
+}
+
+/** Convenience helper to alert Rhythmzz Academy's registered WhatsApp number. */
+export async function notifyAcademyAdmin(message: string): Promise<SendResult> {
+  const { ACADEMY } = await import("@/lib/utils/constants");
+  return sendWhatsAppTemplate({
+    phone: ACADEMY.phone,
+    templateName: "admin_broadcast",
+    variables: { message: message.slice(0, 900) },
+  });
 }
 
 async function sendViaInterakt(params: SendTemplateParams): Promise<SendResult> {
@@ -110,11 +118,6 @@ async function sendViaInterakt(params: SendTemplateParams): Promise<SendResult> 
   }
 }
 
-/*
-// ============================================================================
-// WATI API Implementation (COMMENTED OUT — DO NOT REMOVE)
-// Retained for reference. Outbound messaging is shifted to manual WhatsApp Business.
-// ============================================================================
 async function sendViaWati(params: SendTemplateParams): Promise<SendResult> {
   const apiKey = process.env.WHATSAPP_API_KEY!;
   const baseUrl = (process.env.WHATSAPP_API_URL || "https://live-mt-server.wati.io").replace(/\/+$/, "");
@@ -188,5 +191,4 @@ async function sendViaWati(params: SendTemplateParams): Promise<SendResult> {
     clearTimeout(timer);
   }
 }
-*/
 

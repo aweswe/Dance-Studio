@@ -9,7 +9,7 @@ function last10(phone: string | null | undefined): string | null {
   return digits.slice(-10) || null;
 }
 
-/** True when the signed-in user has a roster row (same rules as getCurrentStudent). */
+/** True when the signed-in user has an onboarded student roster row WITH phone (same rules as StudentLayout). */
 async function hasStudentProfile(user: User): Promise<boolean> {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
     return false;
@@ -26,11 +26,32 @@ async function hasStudentProfile(user: User): Promise<boolean> {
 
   const { data: rows } = await admin
     .from("students")
-    .select("id")
+    .select("id, phone, status")
     .or(orConditions)
-    .limit(1);
+    .limit(10);
 
-  return (rows?.length ?? 0) > 0;
+  return (rows ?? []).some((r: any) => Boolean(r.phone) && r.status !== "left");
+}
+
+async function resolveRoleForProxy(supabase: any, user: User): Promise<string | null> {
+  const { data: profile } = await supabase
+    .from("users")
+    .select("role")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (profile?.role) return profile.role;
+
+  if (process.env.SUPABASE_SERVICE_ROLE_KEY && user.email) {
+    const admin = createAdminSupabase();
+    const { data: inst } = await (admin as any)
+      .from("instructors")
+      .select("id")
+      .ilike("email", user.email)
+      .maybeSingle();
+    if (inst) return "instructor";
+  }
+  return null;
 }
 
 export async function proxy(request: NextRequest) {
@@ -124,13 +145,9 @@ export async function proxy(request: NextRequest) {
       url.pathname = "/admin-login";
       return NextResponse.redirect(url);
     }
-    const { data: profile } = await supabase
-      .from("users")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
+    const role = await resolveRoleForProxy(supabase, user);
 
-    if (profile?.role !== "instructor" && profile?.role !== "admin") {
+    if (role !== "instructor" && role !== "admin") {
       const url = request.nextUrl.clone();
       url.pathname = "/";
       return NextResponse.redirect(url);
@@ -157,30 +174,42 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  // Redirect logged-in users away from login pages (once onboarding is done)
+  // Redirect logged-in users away from login pages (ONLY when not resetting password, completing onboarding, or accepting terms)
   if (pathname === "/login" || pathname === "/admin-login") {
     if (user) {
-      const { data: profile } = await supabase
-        .from("users")
-        .select("role")
-        .eq("id", user.id)
-        .maybeSingle();
+      const sp = request.nextUrl.searchParams;
+      const mode = sp.get("mode");
+      const onboardingStep = sp.get("step");
+      const isAuthFlowInProgress =
+        mode === "reset-password" ||
+        mode === "set-password" ||
+        mode === "complete-signup" ||
+        mode === "forgot-password" ||
+        onboardingStep === "phone" ||
+        onboardingStep === "terms" ||
+        sp.has("code") ||
+        sp.has("token_hash");
+
+      if (isAuthFlowInProgress) {
+        return response;
+      }
+
+      const role = await resolveRoleForProxy(supabase, user);
 
       const url = request.nextUrl.clone();
       url.search = "";
 
-      if (profile?.role === "admin") {
+      if (role === "admin") {
         url.pathname = "/admin";
         return NextResponse.redirect(url);
       }
-      if (profile?.role === "instructor") {
+      if (role === "instructor") {
         url.pathname = "/instructor";
         return NextResponse.redirect(url);
       }
 
-      // Students without a roster row must finish /login onboarding — do not bounce to /student.
-      const onboardingStep = request.nextUrl.searchParams.get("step");
-      if (onboardingStep === "phone" || !(await hasStudentProfile(user))) {
+      // Students without a phone roster row must finish /login onboarding — do not bounce to /student.
+      if (!(await hasStudentProfile(user))) {
         return response;
       }
 

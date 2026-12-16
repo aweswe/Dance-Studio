@@ -1,4 +1,4 @@
-import { createServerSupabase } from "@/lib/supabase/server";
+import { createAdminSupabase, createServerSupabase } from "@/lib/supabase/server";
 import { getCurrentStudent } from "@/lib/auth/student";
 import { redirect } from "next/navigation";
 import { ROUTES } from "@/lib/utils/constants";
@@ -6,6 +6,8 @@ import { StudentClassesView, type LiveProgramme } from "@/components/student/stu
 import { isDue } from "@/lib/fees/ledger";
 import { getProgrammes } from "@/data/programmes";
 import { getBatches } from "@/data/batches";
+
+export const dynamic = "force-dynamic";
 
 export const metadata = {
   title: "Dance Classes & Batches | Student Portal",
@@ -17,10 +19,12 @@ export default async function StudentClassesPage() {
   const { student } = await getCurrentStudent();
   if (!student) redirect(ROUTES.login);
 
-  const [progRes, batchRes, payRes, switchRes] = await Promise.all([
+  const admin = createAdminSupabase();
+  const [progRes, batchRes, payRes, orderRes, switchRes] = await Promise.all([
     supabase.from("programmes").select("id, name, slug, description, fees_monthly, is_active").eq("is_active", true).order("sort_order"),
     supabase.from("batches").select("id, name, days, time_start, time_end, capacity, enrolled_count, status, programme_id"),
-    supabase.from("fee_payments").select("for_month, paid_at, status").eq("student_id", student.id),
+    (admin as any).from("fee_payments").select("for_month, paid_at, status").eq("student_id", student.id),
+    (admin as any).from("payment_orders").select("id").eq("student_id", student.id).eq("status", "webhook_processed").limit(1),
     supabase
       .from("batch_switch_requests")
       .select("id, requested_batch_id, note, status, created_at")
@@ -32,6 +36,8 @@ export default async function StudentClassesPage() {
   const progRows = progRes.data;
   const batchRows = batchRes.data;
   const payments = payRes.data;
+  const hasConfirmedPayment =
+    (payments || []).some((p: any) => p.status === "confirmed") || (orderRes.data || []).length > 0;
   const pendingSwitch = switchRes.error ? null : switchRes.data;
 
   let programmes: LiveProgramme[] = [];
@@ -60,6 +66,7 @@ export default async function StudentClassesPage() {
       <StudentClassesView
         currentStudent={student}
         feePaid={feePaid}
+        hasConfirmedPayment={hasConfirmedPayment}
         programmes={programmes}
         pendingSwitch={pendingSwitch as any}
       />

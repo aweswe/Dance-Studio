@@ -20,6 +20,7 @@ import { isAdultProgramme, isKidsProgramme } from '@/lib/students/parent-info';
 import { formatCurrency, formatTime, whatsappLink, normalizeIndianPhone } from '@/lib/utils/format';
 import { loadRazorpayScript, openRazorpayCheckout } from '@/lib/razorpay/checkout';
 import { submitEnrolLead } from '@/actions/enquiries';
+import { computeProgrammeFee } from '@/lib/fees/pricing';
 import { Spinner } from '@/components/ui/skeleton';
 import { Input } from '@/components/ui/input';
 
@@ -40,6 +41,7 @@ interface EnrolFormProps {
   defaultFee?: string;
   defaultBatch?: string;
   intent?: EnrolIntent;
+  paymentError?: string;
 }
 
 type FormStatus = 'editing' | 'submitting' | 'success' | 'error' | 'lead';
@@ -66,6 +68,7 @@ export function EnrolForm({
   defaultFee,
   defaultBatch,
   intent = 'trial',
+  paymentError,
 }: EnrolFormProps) {
   const bookingMode: EnrolIntent = intent;
   const preselected = programmes.find((p) => p.slug === defaultProgramme) || programmes[0];
@@ -97,89 +100,20 @@ export function EnrolForm({
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
 
-  const [status, setStatus] = useState<FormStatus>('editing');
+  const [status, setStatus] = useState<FormStatus>(() => (paymentError ? 'error' : 'editing'));
   const [isPaidOnline, setIsPaidOnline] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState(() =>
+    paymentError
+      ? paymentError === 'missing_transaction'
+        ? 'Missing payment reference. Please try completing checkout again.'
+        : `Payment was not completed (${paymentError}). Please try again or contact the studio desk.`
+      : '',
+  );
   const settledRef = useRef(false);
 
   const normalizedPhone = normalizeIndianPhone(phone);
   const isPay = bookingMode === 'pay';
-
-function computeProgrammeFee(
-  prog: { slug?: string; name?: string; fees_monthly?: number; fees_quarterly?: number } | undefined,
-  planType: string
-): number {
-  const slug = prog?.slug || '';
-  const name = prog?.name?.toLowerCase() || '';
-
-  const isGymnastics = slug === 'gymnastics' || slug.includes('gymnastic') || name.includes('gymnastic');
-  const isAdults = slug === 'adults-dance' || slug.includes('adult') || name.includes('adult');
-
-  // Special Studio Plans
-  if (planType === 'all-access') return (isAdults || slug.includes('kuchipudi') || slug.includes('classical')) ? 5000 : 2500;
-  if (planType === 'sibling') return isGymnastics ? 1500 : 3500;
-  if (planType === 'zumba') return 1500;
-  if (planType === 'yoga') return 1000;
-
-  // 1. Kids Dance
-  if (slug === 'kids-dance' || slug.includes('kids') || name.includes('kids')) {
-    if (planType === 'monthly') return 2000;
-    if (planType === 'quarterly') return 5000;
-    if (planType === 'half-yearly') return 9500;
-    if (planType === 'annual') return 18000;
-    if (planType === 'drop-in') return 300;
-  }
-
-  // 2. Classical Dance (Kuchipudi / Kathak)
-  if (
-    slug === 'classical-dance' ||
-    slug.includes('kuchipudi') ||
-    slug.includes('kathak') ||
-    name.includes('kuchipudi') ||
-    name.includes('kathak')
-  ) {
-    if (planType === 'monthly') return 2000;
-    if (planType === 'quarterly') return 5000;
-    if (planType === 'half-yearly') return 9500;
-    if (planType === 'annual') return 18000;
-    if (planType === 'drop-in') return 300;
-  }
-
-  // 2.5 Gymnastics
-  if (isGymnastics) {
-    if (planType === 'monthly') return 1000;
-    if (planType === 'quarterly') return 2500;
-    if (planType === 'half-yearly') return 4500;
-    if (planType === 'annual') return 8000;
-    if (planType === 'sibling') return 1500;
-    if (planType === 'drop-in') return 300;
-  }
-
-  // 3. Adults Dance & Mind & Body Fitness
-  if (
-    slug === 'adults-dance' ||
-    slug === 'mind-body-fitness' ||
-    slug.includes('adult') ||
-    name.includes('adult') ||
-    name.includes('fitness')
-  ) {
-    if (planType === 'monthly') return 2500;
-    if (planType === 'quarterly') return 6000;
-    if (planType === 'half-yearly') return 11000;
-    if (planType === 'annual') return 20000;
-    if (planType === 'drop-in') return 300;
-  }
-
-  // 4. Database fallback
-  const baseMonthly = prog?.fees_monthly ?? 2000;
-  const baseQuarterly = prog?.fees_quarterly ?? (baseMonthly * 3 > 5000 ? 5000 : baseMonthly * 3);
-  if (planType === 'quarterly') return baseQuarterly;
-  if (planType === 'half-yearly') return Math.round(baseQuarterly * 1.9);
-  if (planType === 'annual') return Math.round(baseQuarterly * 3.6);
-  if (planType === 'drop-in') return 300;
-  return baseMonthly;
-}
 
   const isInitialPlanAndProg =
     plan === defaultPlan &&

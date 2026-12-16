@@ -3,11 +3,12 @@
 import { headers } from 'next/headers';
 import { createServerSupabase, createAdminSupabase } from '@/lib/supabase/server';
 import { isAdmin } from '@/lib/supabase/guards';
-import { enquirySchema } from '@/lib/validators/enquiry';
+import { enquirySchema, trainerApplicationSchema, type TrainerApplicationData } from '@/lib/validators/enquiry';
 import { rateLimit } from '@/lib/rate-limit';
-import { sendWhatsAppTemplate } from '@/lib/whatsapp/client';
+import { notifyAcademyAdmin, sendWhatsAppTemplate } from '@/lib/whatsapp/client';
 import { WHATSAPP_TEMPLATES } from '@/lib/whatsapp/templates';
-import { ACADEMY } from '@/lib/utils/constants';
+import { ACADEMY, SITE_URL } from '@/lib/utils/constants';
+import { normalizeIndianPhone, whatsappLink } from '@/lib/utils/format';
 import { revalidatePath } from 'next/cache';
 
 /**
@@ -67,11 +68,93 @@ export async function updateEnquiryStatus(id: string, status: string) {
   const valid = ['new', 'contacted', 'closed'];
   if (!valid.includes(status)) return { success: false, error: 'Invalid status' };
 
-  const { error } = await supabase.from('enquiries').update({ status }).eq('id', id);
+  const admin = createAdminSupabase();
+  const { error } = await (admin as any).from('enquiries').update({ status }).eq('id', id);
   if (error) return { success: false, error: error.message };
 
   revalidatePath('/admin/enquiries');
+  revalidatePath('/admin/trainer-applications');
+  revalidatePath('/admin');
   return { success: true };
+}
+
+/** Public Teach With Us instructor / audition submission — persists in DB and notifies academy WhatsApp + Admin. */
+export async function submitTrainerApplication(input: TrainerApplicationData) {
+  const cleanedPhone = normalizeIndianPhone(input.phone || '');
+  const parsed = trainerApplicationSchema.safeParse({
+    ...input,
+    phone: cleanedPhone,
+  });
+
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message ?? 'Please check all required fields and try again.',
+    };
+  }
+  const d = parsed.data;
+
+  const h = await headers();
+  const ip = h.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+  if (!(await rateLimit(`trainer-app:${ip}`, { limit: 5, windowMs: 15 * 60 * 1000 }))) {
+    return {
+      success: false,
+      error: 'Too many submissions. Please try again shortly or reach out directly on WhatsApp.',
+    };
+  }
+
+  const structuredMessage = [
+    '[TRAINER APPLICATION]',
+    `Dance Styles: ${d.styles.trim()}`,
+    d.experience?.trim() ? `Experience: ${d.experience.trim()}` : null,
+    `Demo / Audition Link: ${d.portfolio.trim()}`,
+    d.message?.trim() ? `About Applicant: ${d.message.trim()}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const admin = createAdminSupabase();
+  const { error } = await (admin as any).from('enquiries').insert({
+    name: d.name.trim(),
+    phone: d.phone,
+    email: d.email?.trim() || null,
+    message: structuredMessage,
+    source: 'teach_with_us',
+    status: 'new',
+  });
+
+  if (error) {
+    console.error('submitTrainerApplication insert failed:', error);
+    return {
+      success: false,
+      error: 'Could not save your application right now. Please try again.',
+    };
+  }
+
+  await notifyAcademyAdmin(
+    `New Trainer Application (Teach With Us): ${d.name.trim()} (${d.phone}) · Styles: ${d.styles.trim()}${d.experience?.trim() ? ` · Exp: ${d.experience.trim()}` : ''} · Video/Portfolio: ${d.portfolio.trim()} · Review: ${SITE_URL}/admin/trainer-applications`,
+  );
+
+  const waText = [
+    'Hi Rhythmzz! I just submitted my faculty application on the website.',
+    `Name: ${d.name.trim()}`,
+    `Phone: ${d.phone}`,
+    d.email?.trim() ? `Email: ${d.email.trim()}` : null,
+    `Styles: ${d.styles.trim()}`,
+    d.experience?.trim() ? `Experience: ${d.experience.trim()}` : null,
+    `Demo / Portfolio: ${d.portfolio.trim()}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  revalidatePath('/admin');
+  revalidatePath('/admin/enquiries');
+  revalidatePath('/admin/trainer-applications');
+
+  return {
+    success: true,
+    whatsappDirectUrl: whatsappLink(waText),
+  };
 }
 
 /** Enrol / trial lead — always written even when Razorpay is off. */

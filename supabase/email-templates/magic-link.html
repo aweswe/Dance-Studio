@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Your Rhythmzz Academy Login Code</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #0B0F19; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #F1F5F9;">
+  <div style="display: none; font-size: 1px; color: #0B0F19; line-height: 1px; max-height: 0px; max-width: 0px; opacity: 0; overflow: hidden;">
+    Your Rhythmzz Academy verification code is {{ .Token }}
+  </div>
+
+  <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #0B0F19;">
+    <tr>
+      <td align="center" style="padding: 40px 16px;">
+        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 560px; background-color: #111827; border: 1px solid #1E293B; border-radius: 12px; overflow: hidden;">
+          <tr>
+            <td height="4" style="background: linear-gradient(90deg, #38BDF8 0%, #0284C7 50%, #F59E0B 100%);"></td>
+          </tr>
+          <tr>
+            <td align="center" style="padding: 36px 32px 24px 32px; background-color: #0F172A; border-bottom: 1px solid #1E293B;">
+              <span style="font-family: 'Arial Black', Impact, sans-serif; font-size: 26px; font-weight: 900; letter-spacing: 2px; color: #FFFFFF; text-transform: uppercase;">
+                RHYTHMZZ<span style="color: #38BDF8;">.</span>
+              </span>
+              <span style="display: block; font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #94A3B8; text-transform: uppercase; margin-top: 4px;">
+                Academy of Dance Portal
+              </span>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 36px 36px;">
+              <h1 style="margin: 0 0 12px 0; font-size: 22px; font-weight: 800; color: #FFFFFF;">
+                Your Verification Code
+              </h1>
+              <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #CBD5E1;">
+                Enter this 6-digit OTP on the Rhythmzz Portal sign-in screen to verify <strong style="color: #FFFFFF;">{{ .Email }}</strong>:
+              </p>
+
+              <!-- 6-Digit OTP Code -->
+              <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom: 24px;">
+                <tr>
+                  <td align="center" style="background-color: #0F172A; border: 2px solid #38BDF8; border-radius: 10px; padding: 18px;">
+                    <span style="font-family: monospace; font-size: 32px; font-weight: 900; letter-spacing: 8px; color: #38BDF8;">
+                      {{ .Token }}
+                    </span>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin: 0 0 18px 0; font-size: 13px; color: #94A3B8; text-align: center;">
+                Prefer 1-click sign-in? Use the button below:
+              </p>
+
+              <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom: 24px;">
+                <tr>
+                  <td align="center">
+                    <a href="{{ .ConfirmationURL }}" target="_blank" style="display: inline-block; background-color: #38BDF8; color: #020617; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 32px; border-radius: 8px;">
+                      Continue to Portal &rarr;
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin: 0; font-size: 11px; color: #64748B;">
+                This code expires shortly and can only be used once. If you did not request this login, you may ignore this email.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding: 20px 28px; background-color: #0B0F19; border-top: 1px solid #1E293B; font-size: 11px; color: #64748B;">
+              Rhythmzz Academy of Dance &bull; Neredmet X Road, Secunderabad
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

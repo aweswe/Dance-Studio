@@ -1,8 +1,12 @@
 import { Suspense } from 'react'
+import Link from 'next/link'
 import { AnalyticsCards, type AnalyticsData } from '@/components/admin/analytics-cards'
 import { DashboardPanels } from '@/components/admin/dashboard-panels'
-import { createServerSupabase } from '@/lib/supabase/server'
+import { createAdminSupabase, createServerSupabase } from '@/lib/supabase/server'
 import { PageHeader } from '@/components/ui/page-header'
+import { Card } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { formatCurrency, formatDate } from '@/lib/utils/format'
 
 const EMPTY_ANALYTICS: AnalyticsData = {
   active_students: 0,
@@ -175,6 +179,23 @@ async function getPanelsData() {
     date: r.date,
   }))
 
+  // --- Recent Payments / PhonePe Transactions & Trainer Applications ---
+  const admin = createAdminSupabase()
+  const [{ data: recentOrders }, { data: recentTrainerApps }] = await Promise.all([
+    (admin as any)
+      .from('payment_orders')
+      .select('id, razorpay_order_id, amount, status, student_name, student_phone, student_id, created_at, programme:programmes(name)')
+      .order('created_at', { ascending: false })
+      .limit(6),
+    (admin as any)
+      .from('enquiries')
+      .select('id, name, phone, status, created_at')
+      .eq('source', 'teach_with_us')
+      .eq('status', 'new')
+      .order('created_at', { ascending: false })
+      .limit(5),
+  ])
+
   return {
     revenueSeries,
     batchAttendance,
@@ -182,19 +203,26 @@ async function getPanelsData() {
     newEnquiries: ((newEnquiries ?? []) as { id: string; name: string; phone: string }[]),
     unmarkedToday,
     dropoutRequests,
+    recentOrders: (recentOrders ?? []) as any[],
+    recentTrainerApps: (recentTrainerApps ?? []) as any[],
   }
 }
 
 export default async function AdminDashboardPage() {
   const [initialData, panels] = await Promise.all([getAnalytics(), getPanelsData()])
   const waiting =
-    panels.unmarkedToday.length + panels.pendingRentals.length + panels.newEnquiries.length + panels.dropoutRequests.length
+    panels.unmarkedToday.length +
+    panels.pendingRentals.length +
+    panels.newEnquiries.length +
+    panels.dropoutRequests.length +
+    panels.recentTrainerApps.length
   const deskLine =
     waiting === 0
       ? 'Nothing waiting at the desk.'
       : [
           panels.unmarkedToday.length ? `${panels.unmarkedToday.length} unmarked` : null,
           panels.pendingRentals.length ? `${panels.pendingRentals.length} rentals` : null,
+          panels.recentTrainerApps.length ? `${panels.recentTrainerApps.length} trainer apps` : null,
           panels.newEnquiries.length ? `${panels.newEnquiries.length} enquiries` : null,
           panels.dropoutRequests.length ? `${panels.dropoutRequests.length} leaving` : null,
         ]
@@ -217,6 +245,70 @@ export default async function AdminDashboardPage() {
         unmarkedToday={panels.unmarkedToday}
         dropoutRequests={panels.dropoutRequests}
       />
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card className="p-5 space-y-3">
+          <div className="flex items-center justify-between border-b border-line pb-2">
+            <h3 className="font-display text-lg text-ink">Recent Admissions &amp; PhonePe Orders</h3>
+            <Link href="/admin/fees" className="text-xs font-bold text-bl hover:underline">
+              Open Fees &rarr;
+            </Link>
+          </div>
+          {panels.recentOrders.length === 0 ? (
+            <p className="text-xs text-ink-2 py-4">No recent online orders yet.</p>
+          ) : (
+            <div className="divide-y divide-line-subtle">
+              {panels.recentOrders.map((o: any) => (
+                <div key={o.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div>
+                    <p className="font-semibold text-ink">
+                      {o.student_name || 'Student'} · {formatCurrency(o.amount)}
+                    </p>
+                    <p className="text-ink-2">
+                      {o.programme?.name || 'Custom / Rental'} · {o.student_phone || '—'} · {formatDate(o.created_at)}
+                    </p>
+                  </div>
+                  <Badge
+                    variant={
+                      o.status === 'webhook_processed'
+                        ? 'green'
+                        : o.status === 'failed'
+                          ? 'default'
+                          : 'gold'
+                    }
+                  >
+                    {o.status === 'webhook_processed' ? 'PAID' : o.status.toUpperCase()}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card className="p-5 space-y-3">
+          <div className="flex items-center justify-between border-b border-line pb-2">
+            <h3 className="font-display text-lg text-ink">Pending Trainer Applications</h3>
+            <Link href="/admin/trainer-applications" className="text-xs font-bold text-bl hover:underline">
+              Review All &rarr;
+            </Link>
+          </div>
+          {panels.recentTrainerApps.length === 0 ? (
+            <p className="text-xs text-ink-2 py-4">No pending Teach With Us applications right now.</p>
+          ) : (
+            <div className="divide-y divide-line-subtle">
+              {panels.recentTrainerApps.map((app: any) => (
+                <div key={app.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div>
+                    <p className="font-semibold text-ink">{app.name}</p>
+                    <p className="text-ink-2">{app.phone} · {formatDate(app.created_at)}</p>
+                  </div>
+                  <Badge variant="blue">NEW APPLICATION</Badge>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
     </div>
   )
 }

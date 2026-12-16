@@ -8,10 +8,11 @@ import { loadRazorpayScript, openRazorpayCheckout } from '@/lib/razorpay/checkou
 
 interface PayNowButtonProps {
   amount: number;
+  payRemainingBalance?: boolean;
 }
 
-/** Pays the logged-in student's current month via Razorpay. */
-export function PayNowButton({ amount }: PayNowButtonProps) {
+/** Pays the logged-in student's current month (or remaining partial balance). */
+export function PayNowButton({ amount, payRemainingBalance = false }: PayNowButtonProps) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -26,7 +27,10 @@ export function PayNowButton({ amount }: PayNowButtonProps) {
         const res = await fetch('/api/phonepe/initiate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ next: '/student/fees' }), // portal flow — server derives student + programme
+          body: JSON.stringify({
+            next: '/student/fees',
+            payRemainingBalance,
+          }),
         });
         const data = await res.json().catch(() => ({}));
 
@@ -100,7 +104,7 @@ export function PayNowButton({ amount }: PayNowButtonProps) {
         isLoading={busy}
         className="min-h-11 px-5 rounded-md"
       >
-        {busy ? 'Opening payment…' : 'Pay now'}
+        {busy ? 'Opening payment…' : `Pay ₹${amount} now`}
       </Button>
       {error && (
         <div className="flex gap-2 items-start bg-danger/10 border border-danger/30 rounded-md p-3 text-xs text-danger leading-relaxed">

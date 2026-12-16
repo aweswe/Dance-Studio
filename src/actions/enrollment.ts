@@ -288,3 +288,87 @@ export async function resolveBatchSwitchRequest(
   revalidatePath('/student/schedule');
   return { success: true };
 }
+
+/**
+ * Allows a student who has already completed a confirmed payment (via PhonePe, custom link,
+ * or recorded offline fee) to self-select an initial available batch without being asked to pay again.
+ */
+export async function selectInitialBatchForPaidStudent(batchId: string) {
+  const { getCurrentStudent } = await import('@/lib/auth/student');
+  const { student } = await getCurrentStudent();
+  if (!student?.id) {
+    return { success: false, error: 'Please sign in to your student account first.' };
+  }
+
+  const admin = createAdminSupabase();
+
+  const [{ count: confirmedPayCount }, { count: paidOrderCount }] = await Promise.all([
+    (admin as any)
+      .from('fee_payments')
+      .select('id', { count: 'exact', head: true })
+      .eq('student_id', student.id)
+      .eq('status', 'confirmed'),
+    (admin as any)
+      .from('payment_orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('student_id', student.id)
+      .eq('status', 'webhook_processed'),
+  ]);
+
+  if ((confirmedPayCount ?? 0) === 0 && (paidOrderCount ?? 0) === 0) {
+    return {
+      success: false,
+      error: 'No confirmed fee payment was found on this account yet. Please complete payment or contact the studio.',
+    };
+  }
+
+  const { data: batch, error: batchErr } = await (admin as any)
+    .from('batches')
+    .select('id, programme_id, status, capacity, enrolled_count')
+    .eq('id', batchId)
+    .maybeSingle();
+
+  if (batchErr || !batch) {
+    return { success: false, error: 'Selected batch was not found.' };
+  }
+
+  if (batch.status === 'paused') {
+    return { success: false, error: 'That batch is paused and not accepting students right now.' };
+  }
+
+  if (
+    batch.status === 'full' ||
+    (batch.capacity > 0 && (batch.enrolled_count ?? 0) >= batch.capacity && student.batch_id !== batch.id)
+  ) {
+    return { success: false, error: 'This batch just filled up — please choose another slot or join its waitlist.' };
+  }
+
+  const previousBatchId = student.batch_id;
+
+  const { error: updateErr } = await (admin as any)
+    .from('students')
+    .update({
+      batch_id: batch.id,
+      programme_id: batch.programme_id,
+      status: 'active',
+    })
+    .eq('id', student.id);
+
+  if (updateErr) {
+    return { success: false, error: updateErr.message };
+  }
+
+  if (previousBatchId && previousBatchId !== batch.id) {
+    await Promise.all([syncBatchCount(admin, previousBatchId), syncBatchCount(admin, batch.id)]);
+  } else {
+    await syncBatchCount(admin, batch.id);
+  }
+
+  revalidatePath('/student');
+  revalidatePath('/student/classes');
+  revalidatePath('/student/schedule');
+  revalidatePath('/student/fees');
+  revalidatePath('/admin/students');
+  revalidatePath('/admin/classes');
+  return { success: true };
+}

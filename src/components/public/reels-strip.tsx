@@ -18,9 +18,10 @@ const PROFILE_URL = ACADEMY.socials.instagram;
 /** Convert an Instagram link to an official embed player URL */
 export function getInstagramEmbedUrl(url?: string | null): string | null {
   if (!url) return null;
-  const match = url.match(/instagram\.com\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i);
-  if (match && match[1]) {
-    return `https://www.instagram.com/reel/${match[1]}/embed/?autoplay=1`;
+  const match = url.match(/instagram\.com\/(reel|reels|p)\/([A-Za-z0-9_-]+)/i);
+  if (match && match[2]) {
+    const kind = match[1].toLowerCase() === 'p' ? 'p' : 'reel';
+    return `https://www.instagram.com/${kind}/${match[2]}/embed/`;
   }
   return null;
 }
@@ -46,20 +47,27 @@ function ReelCard({
   reel,
   index = 0,
   scrollRoot,
+  onWatchModal,
 }: {
   reel: PublicReel;
   index?: number;
   scrollRoot?: RefObject<HTMLDivElement | null>;
+  onWatchModal?: (reel: PublicReel) => void;
 }) {
-  const cardRef = useRef<HTMLAnchorElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
   const inViewRef = useRef(false);
   const hoveredRef = useRef(false);
 
-  // Check if we have an MP4 video source (hosted locally in /reels/ with 0 Supabase egress)
+  // Check if we have a direct MP4/WebM/Blob video source
   const isDirectVideo = Boolean(
-    reel.videoSrc && (reel.videoSrc.startsWith('/') || reel.videoSrc.includes('.mp4'))
+    !videoFailed &&
+      reel.videoSrc &&
+      (reel.videoSrc.startsWith('/') ||
+        reel.videoSrc.includes('.mp4') ||
+        reel.videoSrc.includes('blob.vercel-storage.com')),
   );
   // Extract Instagram reel embed URL if link contains /reel/ or /p/
   const embedUrl = getInstagramEmbedUrl(reel.href || reel.videoSrc);
@@ -68,6 +76,12 @@ function ReelCard({
   const updatePlayback = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
+    if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (!hoveredRef.current) {
+        video.pause();
+        return;
+      }
+    }
 
     if (inViewRef.current || hoveredRef.current) {
       video.play().catch(() => {});
@@ -84,25 +98,21 @@ function ReelCard({
 
     const observer = new IntersectionObserver(
       ([entry]) => {
-        inViewRef.current = entry.isIntersecting && entry.intersectionRatio > 0.35;
+        inViewRef.current = entry.isIntersecting && entry.intersectionRatio > 0.25;
         updatePlayback();
       },
-      { root, threshold: [0, 0.35, 0.6, 1] },
+      { root, threshold: [0, 0.25, 0.5, 0.8] },
     );
 
     observer.observe(card);
     return () => observer.disconnect();
   }, [scrollRoot, updatePlayback, isDirectVideo]);
 
-  // Case 1: Direct Video Autoplay (Smooth muted loop with zero Supabase egress)
+  // Case 1: Direct Video Autoplay + Click to Watch with Sound
   if (isDirectVideo) {
     return (
-      <a
+      <div
         ref={cardRef}
-        href={reel.href || PROFILE_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={`${reel.title} — watch on Instagram`}
         onMouseEnter={() => {
           hoveredRef.current = true;
           updatePlayback();
@@ -111,24 +121,20 @@ function ReelCard({
           hoveredRef.current = false;
           updatePlayback();
         }}
-        onFocus={() => {
-          hoveredRef.current = true;
-          updatePlayback();
-        }}
-        onBlur={() => {
-          hoveredRef.current = false;
-          updatePlayback();
-        }}
         className={cn(
-          'group relative aspect-[9/16] overflow-hidden bg-black border border-line hover:border-bl transition-all duration-300 focus-visible:outline-2 focus-visible:outline-bl shadow-xs hover:shadow-md',
+          'group relative aspect-[9/16] overflow-hidden bg-black border border-line hover:border-bl transition-all duration-300 shadow-xs hover:shadow-md',
           'shrink-0 snap-start w-[200px] sm:w-[240px]',
           'lg:w-[calc((100%-5*1rem)/6)] lg:min-w-[180px] lg:max-w-[260px] lg:flex-1 lg:basis-0 lg:snap-align-none',
           homepageMediaRadius,
         )}
       >
+        <div className={cn('absolute inset-0 bg-gradient-to-br', gradient)} aria-hidden />
+
         <video
           ref={videoRef}
           src={reel.videoSrc}
+          width={720}
+          height={1280}
           muted
           loop
           playsInline
@@ -137,27 +143,45 @@ function ReelCard({
           aria-hidden="true"
           tabIndex={-1}
           onLoadedData={updatePlayback}
+          onCanPlay={updatePlayback}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
+          onError={() => setVideoFailed(true)}
           className="absolute inset-0 w-full h-full object-cover"
         />
 
         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-black/30 pointer-events-none" />
 
-        {/* Top Instagram badge */}
-        <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between z-10 pointer-events-none">
+        {/* Click card body to play full video with sound */}
+        <button
+          type="button"
+          onClick={() => onWatchModal?.(reel)}
+          aria-label={`Play ${reel.title}`}
+          className="absolute inset-0 z-10 w-full h-full cursor-pointer focus-visible:outline-2 focus-visible:outline-bl"
+        />
+
+        {/* Top Instagram badge + External link */}
+        <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between z-20 pointer-events-none">
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-white text-[10px] font-bold tracking-wider uppercase border border-white/10 group-hover:border-bl/50 transition-colors">
             <InstagramIcon className="w-3 h-3 text-[#E1306C]" />
             <span>{reel.isPlaceholder ? 'Studio Reel' : 'Reel'}</span>
           </span>
-          <span className="p-1 rounded-md bg-black/50 text-white/70 group-hover:text-white transition-colors">
+          <a
+            href={reel.href || PROFILE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            aria-label={`${reel.title} — open on Instagram`}
+            title="Watch on Instagram"
+            className="pointer-events-auto p-1.5 rounded-md bg-black/60 text-white/80 hover:text-white hover:bg-black transition-colors"
+          >
             <ExternalLink className="w-3 h-3" />
-          </span>
+          </a>
         </div>
 
         {/* Center play indicator if video is paused */}
         {!playing && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
             <span className="w-11 h-11 rounded-full bg-bl text-blk flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
               <Play size={18} className="fill-black ml-0.5 text-black" />
             </span>
@@ -173,11 +197,11 @@ function ReelCard({
             {reel.title}
           </p>
         </div>
-      </a>
+      </div>
     );
   }
 
-  // Case 2: Instagram Embed Player (Direct stream from Meta servers)
+  // Case 2: Instagram Embed Player (with rich gradient fallback underneath so it's never blank)
   if (embedUrl) {
     return (
       <div
@@ -188,13 +212,29 @@ function ReelCard({
           homepageMediaRadius,
         )}
       >
+        <div className={cn('absolute inset-0 bg-gradient-to-br flex flex-col justify-between p-3.5', gradient)}>
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-black/60 text-white text-[10px] font-bold tracking-wider uppercase">
+              <InstagramIcon className="w-3 h-3 text-[#E1306C]" />
+              <span>Reel</span>
+            </span>
+          </div>
+          <div className="flex items-center justify-center">
+            <span className="w-11 h-11 rounded-full bg-bl text-blk flex items-center justify-center shadow-lg">
+              <Play size={18} className="fill-black ml-0.5 text-black" />
+            </span>
+          </div>
+          <div>
+            <p className="text-[10px] font-mono uppercase tracking-wider text-bl font-bold mb-1">@rhythmzzdance.live</p>
+            <p className="text-xs font-bold uppercase text-white line-clamp-2">{reel.title}</p>
+          </div>
+        </div>
         <iframe
           src={embedUrl}
           title={reel.title}
-          className="w-full h-full border-0 rounded-md"
+          className="relative z-10 w-full h-full border-0 rounded-md"
           allow="autoplay; clipboard-write; encrypted-media; picture-in-picture; web-share"
           allowFullScreen
-          scrolling="no"
           loading="lazy"
         />
         <a
@@ -261,6 +301,16 @@ function ReelCard({
 }
 export function ReelsStrip({ reels }: { reels: PublicReel[] }) {
   const trackRef = useRef<HTMLDivElement>(null);
+  const [activeReel, setActiveReel] = useState<PublicReel | null>(null);
+
+  useEffect(() => {
+    if (!activeReel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveReel(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeReel]);
 
   const scrollBy = (dir: 1 | -1) => {
     const track = trackRef.current;
@@ -274,7 +324,7 @@ export function ReelsStrip({ reels }: { reels: PublicReel[] }) {
   if (reels.length === 0) return null;
 
   return (
-    <HomepageSection className={cn(sectionPad, 'select-none')} ariaLabel="Instagram reels">
+    <HomepageSection id="stage-reels" className={cn(sectionPad, 'select-none')} ariaLabel="Instagram reels">
       <div className={cn('flex flex-col', sectionGap)}>
         <div className={cn('flex flex-wrap items-end justify-between', sectionGap)}>
           <header className={cn('min-w-0 flex-1 max-w-2xl flex flex-col', sectionGap)}>
@@ -322,10 +372,49 @@ export function ReelsStrip({ reels }: { reels: PublicReel[] }) {
           )}
         >
           {reels.map((reel, idx) => (
-            <ReelCard key={reel.id} reel={reel} index={idx} scrollRoot={trackRef} />
+            <ReelCard key={reel.id} reel={reel} index={idx} scrollRoot={trackRef} onWatchModal={setActiveReel} />
           ))}
         </div>
       </div>
+
+      {activeReel && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={activeReel.title}
+          className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setActiveReel(null);
+          }}
+        >
+          <div className="relative w-full max-w-sm rounded-lg overflow-hidden border border-white/20 bg-black shadow-2xl">
+            <div className="flex items-center justify-between px-4 py-3 bg-black/80 border-b border-white/10">
+              <div className="min-w-0">
+                <p className="text-[10px] font-mono uppercase tracking-wider text-bl font-bold">@rhythmzzdance.live</p>
+                <p className="text-xs font-bold text-white truncate">{activeReel.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveReel(null)}
+                className="ml-3 px-2.5 py-1 rounded bg-white/10 text-white text-xs font-bold hover:bg-white/20 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div className="relative aspect-[9/16] bg-black">
+              <video
+                src={activeReel.videoSrc}
+                width={720}
+                height={1280}
+                controls
+                autoPlay
+                playsInline
+                className="w-full h-full object-cover"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </HomepageSection>
   );
 }

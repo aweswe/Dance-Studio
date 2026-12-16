@@ -6,17 +6,46 @@ import {
   verifyPhonePeV2WebhookAuth,
   checkPhonePeStatus,
 } from '@/lib/phonepe/client';
-import { provisionStudentFromOrder } from '@/lib/payments/fulfill-order';
+import { extractOrderMeta, provisionStudentFromOrder } from '@/lib/payments/fulfill-order';
+import { createAdminSupabase } from '@/lib/supabase/server';
 import type { PhonePeV2WebhookEvent } from '@/lib/phonepe/types';
 
 export const dynamic = 'force-dynamic';
+
+async function markOrderFailedOrPending(
+  merchantOrderId: string,
+  status: 'failed' | 'pending',
+  payload: unknown,
+) {
+  const admin = createAdminSupabase();
+  const { data: existing } = await (admin as any)
+    .from('payment_orders')
+    .select('id, status, webhook_payload')
+    .eq('razorpay_order_id', merchantOrderId)
+    .maybeSingle();
+
+  if (existing && existing.status !== 'webhook_processed') {
+    const orderMeta = extractOrderMeta(existing.webhook_payload);
+    await (admin as any)
+      .from('payment_orders')
+      .update({
+        status,
+        webhook_payload: {
+          orderMeta,
+          gatewayResponse: payload,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      .eq('id', existing.id);
+  }
+}
 
 export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
     const config = getPhonePeConfig();
 
-    // 1. PhonePe v2 Webhook Event ({ event: "checkout.order.completed", payload: { ... } })
+    // 1. PhonePe v2 Webhook Event
     if (body && typeof body.event === 'string' && body.payload) {
       const v2Body = body as PhonePeV2WebhookEvent;
       const authHeader = req.headers.get('authorization') || req.headers.get('Authorization');
@@ -25,18 +54,18 @@ export async function POST(req: Request) {
         const isValidAuth = verifyPhonePeV2WebhookAuth(
           authHeader,
           config.webhookUsername,
-          config.webhookPassword
+          config.webhookPassword,
         );
         if (!isValidAuth) {
           console.error('[PhonePe v2 Webhook] Invalid Authorization SHA-256 signature');
           return NextResponse.json({ error: 'Unauthorized webhook' }, { status: 401 });
         }
       } else {
-        // Fallback defense-in-depth: if webhook credentials aren't in env yet,
-        // verify order status directly with PhonePe's API before trusting it.
         const verified = await checkPhonePeStatus(v2Body.payload.merchantOrderId, config);
         if (!verified.success || verified.code !== 'PAYMENT_SUCCESS') {
-          console.warn('[PhonePe v2 Webhook] Unverified status check failed:', verified.code);
+          if (verified.code === 'PAYMENT_ERROR' && v2Body.payload.merchantOrderId) {
+            await markOrderFailedOrPending(v2Body.payload.merchantOrderId, 'failed', v2Body);
+          }
           return NextResponse.json({ error: 'Verification failed' }, { status: 400 });
         }
       }
@@ -48,7 +77,6 @@ export async function POST(req: Request) {
         (v2Body.event === 'checkout.order.completed' || state === 'COMPLETED') &&
         merchantOrderId
       ) {
-        console.log(`[PhonePe v2 Webhook] Fulfilling order ${merchantOrderId} (txn: ${transactionId})`);
         await provisionStudentFromOrder({
           orderId: merchantOrderId,
           paymentId: transactionId,
@@ -56,25 +84,28 @@ export async function POST(req: Request) {
           gatewayProvider: 'phonepe',
           webhookPayload: v2Body,
         });
-      } else {
-        console.log(`[PhonePe v2 Webhook] Event ${v2Body.event} / state ${state} for ${merchantOrderId}`);
+      } else if (
+        (v2Body.event === 'checkout.order.failed' || state === 'FAILED') &&
+        merchantOrderId
+      ) {
+        await markOrderFailedOrPending(merchantOrderId, 'failed', v2Body);
+      } else if (state === 'PENDING' && merchantOrderId) {
+        await markOrderFailedOrPending(merchantOrderId, 'pending', v2Body);
       }
 
       return NextResponse.json({ success: true });
     }
 
-    // 2. Legacy PhonePe v1 S2S Callback ({ response: "<base64>" } + X-VERIFY header)
+    // 2. Legacy PhonePe v1 S2S Callback
     const base64Response = body.response;
     const xVerify = req.headers.get('x-verify') || req.headers.get('X-VERIFY');
 
     if (!base64Response || !xVerify) {
-      console.warn('[PhonePe Webhook] Missing payload or auth headers');
       return NextResponse.json({ error: 'Missing required parameters' }, { status: 400 });
     }
 
     const isValid = verifyPhonePeChecksum(base64Response, xVerify, config.saltKey, config.saltIndex);
     if (!isValid) {
-      console.error('[PhonePe v1 Webhook] Invalid X-VERIFY checksum signature');
       return NextResponse.json({ error: 'Invalid checksum' }, { status: 400 });
     }
 
@@ -87,7 +118,6 @@ export async function POST(req: Request) {
     const { merchantTransactionId, transactionId } = data || {};
 
     if (code === 'PAYMENT_SUCCESS' && merchantTransactionId) {
-      console.log(`[PhonePe v1 Webhook] Fulfilling order ${merchantTransactionId} with txn ${transactionId}`);
       await provisionStudentFromOrder({
         orderId: merchantTransactionId,
         paymentId: transactionId || null,
@@ -95,6 +125,8 @@ export async function POST(req: Request) {
         gatewayProvider: 'phonepe',
         webhookPayload: payload,
       });
+    } else if (merchantTransactionId && code !== 'PAYMENT_PENDING') {
+      await markOrderFailedOrPending(merchantTransactionId, 'failed', payload);
     }
 
     return NextResponse.json({ success: true });

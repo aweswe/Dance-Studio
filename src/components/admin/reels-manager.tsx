@@ -336,7 +336,14 @@ function ReelRow({
   return (
     <div className="rounded-md border border-line bg-surface p-4 flex flex-col sm:flex-row gap-4">
       <div className="relative w-[100px] shrink-0 aspect-[9/16] rounded-md overflow-hidden bg-blk">
-        <video src={item.video_url} muted playsInline className="w-full h-full object-cover" />
+        {item.video_url ? (
+          <video src={item.video_url} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+        ) : (
+          <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center bg-gradient-to-br from-slate-900 to-indigo-950 text-white/80 text-[10px] font-mono">
+            <Video size={16} className="mb-1 text-bl" />
+            <span>Instagram</span>
+          </div>
+        )}
         <span className="absolute top-1 left-1 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1">
           <Video size={10} /> {item.width && item.height ? `${item.width}×${item.height}` : '9:16'}
         </span>

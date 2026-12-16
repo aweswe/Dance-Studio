@@ -2,7 +2,7 @@
 
 import { createServerSupabase } from '@/lib/supabase/server'
 import { isAdmin } from '@/lib/supabase/guards'
-import { createInstructorSchema, type CreateInstructorData } from '@/lib/validators/instructor'
+import { createInstructorSchema, updateInstructorSchema, type CreateInstructorData, type UpdateInstructorData } from '@/lib/validators/instructor'
 import { revalidatePath } from 'next/cache'
 
 export async function getInstructorsAction() {
@@ -58,6 +58,90 @@ export async function createInstructor(data: CreateInstructorData) {
   revalidatePath('/')
   revalidatePath('/about')
   revalidatePath('/admin/instructors')
+  return { success: true }
+}
+
+export async function updateInstructor(id: string, data: UpdateInstructorData) {
+  const supabase = await createServerSupabase()
+  if (!(await isAdmin(supabase))) return { success: false, error: 'Not authorized' }
+
+  const parsed = updateInstructorSchema.safeParse(data)
+  if (!parsed.success) {
+    return { success: false, error: parsed.error.issues[0]?.message ?? 'Invalid instructor data' }
+  }
+  const d = parsed.data
+
+  const { createAdminSupabase } = await import('@/lib/supabase/server')
+  const admin = createAdminSupabase()
+
+  const { data: existing, error: fetchErr } = await (admin as any)
+    .from('instructors')
+    .select('id, auth_id, email, name, role, bio, certifications, phone, is_active')
+    .eq('id', id)
+    .maybeSingle()
+
+  if (fetchErr || !existing) {
+    return { success: false, error: 'Instructor profile not found' }
+  }
+
+  let authId: string | null = existing.auth_id ?? null
+  const nextEmail = d.email !== undefined ? (d.email?.trim() || null) : existing.email
+
+  if (nextEmail && nextEmail !== existing.email) {
+    if (authId) {
+      const { error: authUpdErr } = await admin.auth.admin.updateUserById(authId, {
+        email: nextEmail,
+        email_confirm: true,
+      })
+      if (authUpdErr) {
+        return {
+          success: false,
+          error: `Could not update login email (${authUpdErr.message}). Profile left unchanged.`,
+        }
+      }
+    } else {
+      const { data: created, error: authErr } = await admin.auth.admin.createUser({
+        email: nextEmail,
+        email_confirm: true,
+      })
+      if (!authErr && created.user) {
+        authId = created.user.id
+        await (admin as any).from('users').upsert({ id: authId, role: 'instructor' })
+      } else if (authErr?.message?.includes('already')) {
+        const { data: listed } = await admin.auth.admin.listUsers({ page: 1, perPage: 200 })
+        const found = listed?.users?.find((u) => u.email?.toLowerCase() === nextEmail.toLowerCase())
+        if (found) {
+          authId = found.id
+          await (admin as any).from('users').upsert({ id: authId, role: 'instructor' })
+        }
+      }
+    }
+  }
+
+  const updatePayload: Record<string, unknown> = {
+    name: d.name,
+    role: d.role !== undefined ? (d.role?.trim() || null) : existing.role,
+    bio: d.bio !== undefined ? (d.bio?.trim() || null) : existing.bio,
+    certifications: d.certifications !== undefined ? d.certifications : existing.certifications,
+    email: nextEmail,
+    phone: d.phone !== undefined ? (d.phone?.trim() || null) : existing.phone,
+    is_active: d.isActive !== undefined ? d.isActive : existing.is_active,
+    auth_id: authId,
+  }
+
+  const { error: updErr } = await (admin as any)
+    .from('instructors')
+    .update(updatePayload)
+    .eq('id', id)
+
+  if (updErr) return { success: false, error: updErr.message }
+
+  revalidatePath('/')
+  revalidatePath('/about')
+  revalidatePath('/admin/instructors')
+  revalidatePath('/admin/classes')
+  revalidatePath('/instructor')
+  revalidatePath('/instructor/profile')
   return { success: true }
 }
 

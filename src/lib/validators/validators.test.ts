@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { logOfflinePaymentSchema } from './fees';
+import { logOfflinePaymentSchema, createCustomPaymentLinkSchema } from './fees';
 import { updateStudentSchema } from './student';
+import { updateInstructorSchema } from './instructor';
+import { trainerApplicationSchema } from './enquiry';
 import { enrolFormSchema, kidsEnrolFormSchema } from './enrol';
 import { profileSchema, kidsProfileSchema } from './profile';
 import { isAdultProgramme, isKidsProgramme } from '@/lib/students/parent-info';
@@ -165,6 +167,64 @@ describe('profileSchema & kidsProfileSchema (parent phone mandatory ONLY for kid
     expect(enrolFormSchema.safeParse(baseEnrol).success).toBe(true);
     expect(kidsEnrolFormSchema.safeParse(baseEnrol).success).toBe(false);
     expect(kidsEnrolFormSchema.safeParse({ ...baseEnrol, age: '8', parentName: 'Rajesh Varma' }).success).toBe(true);
+  });
+});
+
+describe('consolidated fix validators', () => {
+  it('allows pending status in updateStudentSchema', () => {
+    expect(updateStudentSchema.safeParse({ name: 'Test User', phone: '9052980859', status: 'pending' }).success).toBe(true);
+  });
+
+  it('validates custom/partial payment links and instructor updates', () => {
+    expect(
+      createCustomPaymentLinkSchema.safeParse({
+        studentName: 'Aarav',
+        studentPhone: '9052980859',
+        customAmount: 1200,
+        standardFee: 2000,
+        isPartial: true,
+        forMonth: '2026-12',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      createCustomPaymentLinkSchema.safeParse({
+        studentName: 'Aarav',
+        studentPhone: '9052980859',
+        customAmount: 0,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      updateInstructorSchema.safeParse({
+        name: 'Faculty Name',
+        email: 'faculty@rhythmzz.in',
+        isActive: false,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('validates Teach With Us trainer application submissions', () => {
+    expect(
+      trainerApplicationSchema.safeParse({
+        name: 'Rahul Sharma',
+        phone: '9052980859',
+        email: 'rahul@example.com',
+        styles: 'Hip Hop, Contemporary',
+        experience: '5 years',
+        portfolio: 'https://instagram.com/rahuldance',
+        message: 'Available evenings',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      trainerApplicationSchema.safeParse({
+        name: 'R',
+        phone: '12345',
+        styles: '',
+        portfolio: '',
+      }).success,
+    ).toBe(false);
   });
 });
 

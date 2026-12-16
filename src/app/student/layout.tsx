@@ -1,6 +1,7 @@
 import { getCurrentStudent } from "@/lib/auth/student";
 import { redirect } from "next/navigation";
 import { PortalShell } from "@/components/portal/portal-shell";
+import { TermsPortalGate } from "@/components/auth/terms-portal-gate";
 import { ROUTES } from "@/lib/utils/constants";
 import { GsapProvider } from "@/components/motion/gsap-provider";
 import { createServerSupabase } from "@/lib/supabase/server";
@@ -23,6 +24,16 @@ export default async function StudentLayout({
 
   const isKuchipudi = (student as any)?.programme?.slug === "kuchipudi";
   const displayName = (student as any)?.name || user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Student";
+
+  if (!user.user_metadata?.terms_accepted_at) {
+    return (
+      <TermsPortalGate
+        role="student"
+        userName={displayName}
+        returnTo={ROUTES.student}
+      />
+    );
+  }
 
   let unreadNotices = 0;
   if (user && student) {

@@ -3,7 +3,7 @@ import { Badge } from '@/components/ui/badge'
 import { ArrowLeft, Phone, Mail, Calendar, MessageCircle, Users } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { createServerSupabase } from '@/lib/supabase/server'
+import { createAdminSupabase } from '@/lib/supabase/server'
 import { StudentActions } from '@/components/admin/student-actions'
 import { KuchipudiAdmin } from '@/components/admin/kuchipudi-admin'
 import { formatDate, formatCurrency, formatTime, telLink, formatPhone } from '@/lib/utils/format'
@@ -12,12 +12,12 @@ import { parseParentInfo, isAdultProgramme } from '@/lib/students/parent-info'
 export default async function StudentDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
 
-  const supabase = await createServerSupabase()
+  const supabase = createAdminSupabase()
 
-  const { data: studentData } = await supabase
+  const { data: studentData } = await (supabase as any)
     .from('students')
     .select(`
-      id, name, phone, email, status, join_date, student_id_display, batch_id, auth_id, display_name,
+      id, name, phone, email, status, join_date, student_id_display, batch_id, programme_id, auth_id, display_name,
       programme:programmes(name, slug),
       batch:batches(name, days, time_start, time_end, programme:programmes(name))
     `)
@@ -42,17 +42,24 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
     kuchipudiProgress = progressRow
   }
 
-  const { data: payments } = await supabase
-    .from('fee_payments')
-    .select('id, amount, source, notes, paid_at')
-    .eq('student_id', id)
-    .order('paid_at', { ascending: false })
-    .limit(5)
-
-  const { data: batches } = await supabase
-    .from('batches')
-    .select('id, name, days, programme:programmes(name)')
-    .order('created_at', { ascending: true })
+  const [{ data: payments }, { data: batches }, { data: paymentOrders }] = await Promise.all([
+    (supabase as any)
+      .from('fee_payments')
+      .select('id, amount, source, status, receipt_number, notes, paid_at')
+      .eq('student_id', id)
+      .order('paid_at', { ascending: false })
+      .limit(10),
+    (supabase as any)
+      .from('batches')
+      .select('id, name, days, programme:programmes(name)')
+      .order('created_at', { ascending: true }),
+    (supabase as any)
+      .from('payment_orders')
+      .select('id, razorpay_order_id, amount, status, plan, created_at, phonepe_transaction_id')
+      .eq('student_id', id)
+      .order('created_at', { ascending: false })
+      .limit(5),
+  ])
 
   return (
     <div className="space-y-6">
@@ -195,7 +202,12 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
           {isKuchipudi && <KuchipudiAdmin studentId={id} initialProgress={kuchipudiProgress as any} />}
 
           <Card className="p-6">
-            <h3 className="font-display text-xl text-ink border-b border-line-subtle pb-2 mb-4">Enrolment</h3>
+            <div className="flex items-center justify-between border-b border-line-subtle pb-2 mb-4">
+              <h3 className="font-display text-xl text-ink">Enrolment</h3>
+              <Badge variant={student.status === 'active' ? 'green' : 'default'}>
+                {student.status.toUpperCase()}
+              </Badge>
+            </div>
             {student.batch ? (
               <div className="bg-canvas-muted rounded-md p-4 flex items-center justify-between">
                 <div>
@@ -210,7 +222,9 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
                 </Badge>
               </div>
             ) : (
-              <div className="text-center py-6 text-sm text-ink-2">No batch assigned.</div>
+              <div className="text-center py-6 text-sm text-ink-2">
+                No batch assigned yet.{student.programme?.name ? ` (${student.programme.name})` : ''} Use &ldquo;Quick Assign Batch&rdquo; on the left card.
+              </div>
             )}
           </Card>
 
@@ -219,12 +233,32 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
             {payments && payments.length > 0 ? (
               <div className="divide-y divide-line-subtle">
                 {(payments as any[]).map((p) => (
-                  <div key={p.id} className="py-3 flex items-center justify-between">
+                  <div key={p.id} className="py-3 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <p className="font-medium text-ink">{formatCurrency(p.amount)}</p>
+                      <p className="font-medium text-ink">
+                        {formatCurrency(p.amount)}
+                        {p.receipt_number ? (
+                          <span className="ml-2 text-[11px] font-mono text-ink-3">{p.receipt_number}</span>
+                        ) : null}
+                      </p>
                       <p className="text-xs text-ink-2">{formatDate(p.paid_at, 'long')}{p.notes ? ` · ${p.notes}` : ''}</p>
                     </div>
-                    <Badge variant="outline">{p.source.toUpperCase()}</Badge>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={p.status === 'rejected' ? 'default' : 'outline'}>
+                        {(p.status || 'confirmed').toUpperCase()}
+                      </Badge>
+                      <Badge variant="outline">{p.source.toUpperCase()}</Badge>
+                      {p.status !== 'rejected' && (
+                        <a
+                          href={`/receipt/${p.id}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs font-bold text-bl hover:underline"
+                        >
+                          Receipt
+                        </a>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -234,6 +268,33 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
               </div>
             )}
           </Card>
+
+          {paymentOrders && paymentOrders.length > 0 && (
+            <Card className="p-6">
+              <h3 className="font-display text-xl text-ink border-b border-line-subtle pb-2 mb-4">
+                Gateway Checkout Attempts
+              </h3>
+              <div className="divide-y divide-line-subtle">
+                {(paymentOrders as any[]).map((o) => (
+                  <div key={o.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <div>
+                      <p className="font-mono text-xs text-ink">{o.razorpay_order_id}</p>
+                      <p className="text-xs text-ink-2">
+                        {formatCurrency(o.amount)} · {formatDate(o.created_at, 'long')}
+                      </p>
+                    </div>
+                    <Badge
+                      variant={
+                        o.status === 'webhook_processed' ? 'green' : 'outline'
+                      }
+                    >
+                      {o.status === 'webhook_processed' ? 'PAID' : o.status.toUpperCase()}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
         </div>
       </div>
     </div>

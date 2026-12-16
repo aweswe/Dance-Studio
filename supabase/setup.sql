@@ -2300,3 +2300,27 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.resolve_batch_switch_request_atomic(UUID, TEXT, TEXT) TO authenticated, service_role;
 
+
+
+-- 0024 Consolidated fixes: partial fee payments, expanded plan constraint & terms tracking
+DROP INDEX IF EXISTS fee_payments_student_month_unique;
+CREATE UNIQUE INDEX IF NOT EXISTS fee_payments_order_month_unique
+  ON fee_payments (payment_order_id, for_month)
+  WHERE payment_order_id IS NOT NULL AND for_month IS NOT NULL;
+
+ALTER TABLE payment_orders DROP CONSTRAINT IF EXISTS payment_orders_plan_check;
+ALTER TABLE payment_orders
+  ADD CONSTRAINT payment_orders_plan_check CHECK (
+    plan IS NULL OR plan IN (
+      'monthly', 'quarterly', 'half-yearly', 'annual', 'drop-in',
+      'all-access', 'sibling', 'zumba', 'yoga', 'custom', 'studio_rental'
+    )
+  );
+
+ALTER TABLE students
+  ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS terms_version TEXT;
+
+ALTER TABLE instructors
+  ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS terms_version TEXT;

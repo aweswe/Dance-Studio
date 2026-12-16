@@ -9,12 +9,40 @@ export const metadata: Metadata = {
   alternates: { canonical: `${SITE_URL}/instructor-terms` },
 };
 
-export default function InstructorTermsPage() {
+export default async function InstructorTermsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ returnTo?: string }>;
+}) {
+  const sp = searchParams ? await searchParams : {};
+  const returnTo =
+    sp?.returnTo && sp.returnTo.startsWith('/') && !sp.returnTo.startsWith('//')
+      ? sp.returnTo
+      : null;
+
   return (
     <LegalPage
       title="Instructor Terms & Conditions"
       description="Official Trainer Agreement & Engagement Policy · Effective Date: 1st November 2026 · Applicable to All Instructors, Trainers & Guest Faculty."
     >
+      {returnTo && (
+        <div className="sticky top-20 z-30 p-4 rounded-xl bg-sky-950 text-white border-2 border-sky-400 shadow-lg flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-mono uppercase tracking-wider text-sky-300 font-bold">
+              Instructor Portal Agreement
+            </p>
+            <p className="text-xs sm:text-sm text-slate-100 mt-0.5">
+              Finished reviewing the instructor agreement? Return to complete your acceptance.
+            </p>
+          </div>
+          <Link
+            href={returnTo}
+            className="inline-flex items-center justify-center rounded-lg bg-sky-400 text-slate-950 px-4 py-2 text-xs sm:text-sm font-bold hover:bg-sky-300 transition-colors"
+          >
+            Return &amp; Accept Terms &rarr;
+          </Link>
+        </div>
+      )}
       <div className="p-5 rounded-lg bg-slate-950 text-white border-l-4 border-bl space-y-2 mb-6 shadow-md">
         <p className="font-bold text-bl text-xs font-mono uppercase tracking-wider">
           Instructor Portal Integration

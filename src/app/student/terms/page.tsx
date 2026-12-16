@@ -9,15 +9,25 @@ export const metadata = {
 };
 
 export default async function StudentTermsPage() {
-  const { student } = await getCurrentStudent();
+  const { student, user } = await getCurrentStudent();
   if (!student) redirect(ROUTES.login);
+
+  const acceptedAt = user?.user_metadata?.terms_accepted_at as string | undefined;
+  const acceptedVersion = (user?.user_metadata?.terms_version as string | undefined) || 'Current';
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
       <header className="border-b-2 border-slate-200 pb-4">
-        <div className="flex items-center gap-2 text-sky-950 font-mono text-xs font-bold uppercase tracking-wider mb-1">
-          <ShieldCheck size={16} className="text-sky-800" />
-          <span>Student Portal Agreement</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+          <div className="flex items-center gap-2 text-sky-950 font-mono text-xs font-bold uppercase tracking-wider">
+            <ShieldCheck size={16} className="text-sky-800" />
+            <span>Student Portal Agreement</span>
+          </div>
+          {acceptedAt && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 px-3 py-1 text-[11px] font-bold">
+              Accepted on {new Date(acceptedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })} ({acceptedVersion})
+            </span>
+          )}
         </div>
         <h1 className="font-anton text-2xl sm:text-3xl text-slate-950 uppercase tracking-tight">
           Terms &amp; Conditions

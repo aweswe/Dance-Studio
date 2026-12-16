@@ -9,12 +9,40 @@ export const metadata: Metadata = {
   alternates: { canonical: `${SITE_URL}/terms` },
 };
 
-export default function TermsPage() {
+export default async function TermsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ returnTo?: string }>;
+}) {
+  const sp = searchParams ? await searchParams : {};
+  const returnTo =
+    sp?.returnTo && sp.returnTo.startsWith('/') && !sp.returnTo.startsWith('//')
+      ? sp.returnTo
+      : null;
+
   return (
     <LegalPage
       title="Terms & conditions"
       description="Platform Terms of Use & Studio Operational Guidelines · Effective Date: 1st January 2025 · Last Updated: October 2026."
     >
+      {returnTo && (
+        <div className="sticky top-20 z-30 p-4 rounded-xl bg-sky-950 text-white border-2 border-sky-400 shadow-lg flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-mono uppercase tracking-wider text-sky-300 font-bold">
+              Account Onboarding &amp; Agreement
+            </p>
+            <p className="text-xs sm:text-sm text-slate-100 mt-0.5">
+              Finished reading? Return to complete your mandatory acceptance and unlock access.
+            </p>
+          </div>
+          <Link
+            href={returnTo}
+            className="inline-flex items-center justify-center rounded-lg bg-sky-400 text-slate-950 px-4 py-2 text-xs sm:text-sm font-bold hover:bg-sky-300 transition-colors"
+          >
+            Return &amp; Accept Terms &rarr;
+          </Link>
+        </div>
+      )}
       <div className="p-5 rounded-lg bg-slate-950 text-white border-l-4 border-[#F5A623] space-y-2 mb-6 shadow-md">
         <p className="font-bold text-[#FDE68A] text-xs font-mono uppercase tracking-wider">
           Faculty, Instructors &amp; Guest Trainers

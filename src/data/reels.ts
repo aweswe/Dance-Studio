@@ -63,9 +63,15 @@ export async function getHomepageReels(limit = 6): Promise<PublicReel[]> {
     if (error || !data?.length) return FALLBACK_REELS;
 
     const uploadedReels: PublicReel[] = data.map((row, idx) => {
-      let videoSrc = row.video_url;
+      let videoSrc = (row.video_url || '').trim();
       // Safeguard: Never stream raw MP4s from Supabase Storage CDN to prevent quota breach
       if (videoSrc && videoSrc.includes('supabase.co/storage/v1/object/public/reels/')) {
+        videoSrc = `/reels/r${(idx % 6) + 1}.mp4`;
+      }
+      // If an old DB row has empty video_url (legacy Instagram-only entry), keep empty ONLY when
+      // a specific /reel/ or /p/ URL exists, otherwise fall back to local /reels/ MP4.
+      const hasSpecificIgPost = /instagram\.com\/(?:reel|reels|p)\/[A-Za-z0-9_-]+/i.test(row.href || '');
+      if (!videoSrc && !hasSpecificIgPost) {
         videoSrc = `/reels/r${(idx % 6) + 1}.mp4`;
       }
       return {

@@ -85,6 +85,7 @@ export function StudentTable({ initialData }: StudentTableProps) {
             options={[
               { label: 'All Status', value: 'all' },
               { label: 'Active', value: 'active' },
+              { label: 'Pending', value: 'pending' },
               { label: 'Inactive', value: 'inactive' },
             ]}
           />
@@ -180,7 +181,9 @@ export function StudentTable({ initialData }: StudentTableProps) {
                   {formatDate(student.created_at)}
                 </td>
                 <td className="px-3 sm:px-6 py-3 sm:py-4">
-                  <Badge variant={student.status === 'active' ? 'green' : 'default'}>
+                  <Badge
+                    variant={student.status === 'active' ? 'green' : student.status === 'pending' ? 'blue' : 'default'}
+                  >
                     {student.status.toUpperCase()}
                   </Badge>
                 </td>

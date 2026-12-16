@@ -27,14 +27,54 @@ export function monthStartIso(input: Date | string): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
 }
 
-/** Consecutive month starts for a monthly or quarterly plan. */
-export function coverageMonths(plan: 'monthly' | 'quarterly', from: Date = new Date()): string[] {
-  const count = plan === 'quarterly' ? 3 : 1;
+/** Consecutive month starts for a monthly, quarterly, half-yearly, or annual plan. */
+export function coverageMonths(plan: string, from: Date = new Date()): string[] {
+  const count =
+    plan === 'annual' ? 12 : plan === 'half-yearly' ? 6 : plan === 'quarterly' ? 3 : 1;
   const months: string[] = [];
   for (let i = 0; i < count; i++) {
     months.push(monthStartIso(new Date(from.getFullYear(), from.getMonth() + i, 1)));
   }
   return months;
+}
+
+/** Total confirmed rupees paid toward a specific calendar month ("YYYY-MM"). */
+export function sumPaidForMonth(payments: LedgerPayment[], targetMonthKey: string): number {
+  let total = 0;
+  for (const p of payments) {
+    if (!isConfirmed(p)) continue;
+    const key = p.for_month ? monthKey(p.for_month) : p.paid_at ? monthKey(p.paid_at) : null;
+    if (key === targetMonthKey) {
+      total += Number(p.amount ?? 0);
+    }
+  }
+  return total;
+}
+
+/** Outstanding balance summary for a month, accounting for partial payments. */
+export function monthBalanceSummary(
+  payments: LedgerPayment[],
+  expectedFee: number,
+  now: Date = new Date(),
+) {
+  const key = monthKey(now);
+  const paidAmount = sumPaidForMonth(payments, key);
+  const confirmedThisMonth = payments.some((p) => {
+    if (!isConfirmed(p)) return false;
+    const pKey = p.for_month ? monthKey(p.for_month) : p.paid_at ? monthKey(p.paid_at) : null;
+    return pKey === key;
+  });
+  const balanceDue = Math.max(0, expectedFee - paidAmount);
+  const isPartial = paidAmount > 0 && balanceDue > 0;
+  const isFullyPaid = paidAmount >= expectedFee || (confirmedThisMonth && expectedFee <= 0);
+  return {
+    monthKey: key,
+    expectedFee,
+    paidAmount,
+    balanceDue,
+    isPartial,
+    isFullyPaid,
+  };
 }
 
 export const FEE_DUE_DAY = 7;

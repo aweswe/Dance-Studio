@@ -8,14 +8,16 @@ import { FeeCalendar, FeeMonth } from "@/components/student/fee-calendar";
 import { Card } from "@/components/ui/card";
 import {
   coveredMonthKeys,
-  isDue,
   isOverdue,
   getFeeDueDate,
+  monthBalanceSummary,
   monthlyAmount,
   monthKey,
   trailingMonths,
 } from "@/lib/fees/ledger";
 import Link from "next/link";
+
+export const dynamic = "force-dynamic";
 
 export const metadata = {
   title: "Fees | Student Dashboard",
@@ -32,7 +34,7 @@ export default async function FeesPage() {
   // Strictly select status so pending/rejected payments are never treated as confirmed
   const { data: payments } = await supabase
     .from("fee_payments")
-    .select("id, amount, source, receipt_url, paid_at, for_month, status, notes")
+    .select("id, amount, source, receipt_url, receipt_number, paid_at, for_month, status, notes")
     .eq("student_id", student.id)
     .order("paid_at", { ascending: false });
 
@@ -41,24 +43,30 @@ export default async function FeesPage() {
   const currentKey = monthKey(now);
   const covered = coveredMonthKeys(ledgerPayments);
 
-  const isCurrentMonthCovered = covered.has(currentKey);
+  const expectedFee = monthlyAmount(student.programme?.fees_monthly);
+  const balance = monthBalanceSummary(ledgerPayments, expectedFee, now);
+
   const isCurrentMonthPending = ledgerPayments.some(
-    (p) => p.status === 'pending' && (p.for_month ? monthKey(p.for_month) === currentKey : monthKey(p.paid_at) === currentKey)
+    (p) =>
+      p.status === "pending" &&
+      (p.for_month ? monthKey(p.for_month) === currentKey : monthKey(p.paid_at) === currentKey),
   );
 
   const overdue = isOverdue(ledgerPayments, now);
   const { dueDateStr } = getFeeDueDate(now);
 
-  const status: "Paid" | "Due" | "Overdue" | "Pending Verification" = isCurrentMonthCovered
-    ? "Paid"
-    : isCurrentMonthPending
-    ? "Pending Verification"
-    : overdue
-    ? "Overdue"
-    : "Due";
+  const status: "Paid" | "Partial" | "Due" | "Overdue" | "Pending Verification" =
+    balance.isFullyPaid
+      ? "Paid"
+      : balance.isPartial
+      ? "Partial"
+      : isCurrentMonthPending
+      ? "Pending Verification"
+      : overdue
+      ? "Overdue"
+      : "Due";
 
-  const amountDue = monthlyAmount(student.programme?.fees_monthly);
-  const dueDate = dueDateStr;
+  const amountDue = balance.isPartial ? balance.balanceDue : expectedFee;
 
   const months: FeeMonth[] = trailingMonths(now, 12).map((m) => ({
     key: monthKey(m),
@@ -69,7 +77,7 @@ export default async function FeesPage() {
 
   return (
     <div className="space-y-8">
-      <p className="text-sm text-ink-2">Receipts and this month’s fees.</p>
+      <p className="text-sm text-ink-2">Receipts, balances, and this month’s fees.</p>
 
       {!hasBatch ? (
         <Card className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -91,15 +99,18 @@ export default async function FeesPage() {
           <FeeStatusCard
             status={status}
             amountDue={amountDue}
-            dueDate={dueDate}
+            dueDate={dueDateStr}
             hasPending={isCurrentMonthPending}
+            paidAmount={balance.paidAmount}
+            expectedFee={expectedFee}
+            payRemainingBalance={balance.isPartial}
           />
           <FeeCalendar months={months} />
         </>
       )}
 
       <div>
-        <h2 className="text-[11px] text-ink-3 mb-3">Payments</h2>
+        <h2 className="text-[11px] text-ink-3 mb-3">Payments &amp; Receipts</h2>
         <PaymentHistory payments={ledgerPayments} />
       </div>
     </div>

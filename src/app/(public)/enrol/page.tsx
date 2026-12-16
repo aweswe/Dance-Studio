@@ -29,7 +29,7 @@ export async function generateMetadata({
 export default async function EnrolPage({
   searchParams,
 }: {
-  searchParams: Promise<{ programme?: string; intent?: string; plan?: string; fee?: string; batch?: string }>;
+  searchParams: Promise<{ programme?: string; intent?: string; plan?: string; fee?: string; batch?: string; payment_error?: string }>;
 }) {
   const [programmes, batches, params] = await Promise.all([
     getProgrammes(),
@@ -63,6 +63,7 @@ export default async function EnrolPage({
               defaultFee={params.fee}
               defaultBatch={params.batch}
               intent={intent}
+              paymentError={params.payment_error}
             />
           </div>
 

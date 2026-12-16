@@ -1,11 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { ArrowUpRight, CheckCircle2, Send } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, Loader2, MessageCircle } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { ACADEMY } from '@/lib/utils/constants';
-import { normalizeIndianPhone, whatsappLink } from '@/lib/utils/format';
+import { submitTrainerApplication } from '@/actions/enquiries';
 
 export function TeachWithUsForm() {
   const [name, setName] = useState('');
@@ -15,43 +14,69 @@ export function TeachWithUsForm() {
   const [experience, setExperience] = useState('');
   const [portfolio, setPortfolio] = useState('');
   const [message, setMessage] = useState('');
-  const [submitted, setSubmitted] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [submitted, setSubmitted] = useState<{ whatsappDirectUrl?: string } | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !phone.trim() || !styles.trim() || !portfolio.trim()) return;
-
-    const cleanedPhone = normalizeIndianPhone(phone);
-    const waText = [
-      'Hi Rhythmzz! Faculty application submitted via website.',
-      `Name: ${name.trim()}`,
-      `Phone: ${cleanedPhone}`,
-      email.trim() ? `Email: ${email.trim()}` : null,
-      `Styles / Disciplines: ${styles.trim()}`,
-      experience.trim() ? `Experience: ${experience.trim()}` : null,
-      `Portfolio/Instagram: ${portfolio.trim()}`,
-      message.trim() ? `Notes: ${message.trim()}` : null,
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    setSubmitted(true);
-    window.open(whatsappLink(waText), '_blank');
+    setError('');
+    setLoading(true);
+    const res = await submitTrainerApplication({
+      name,
+      phone,
+      email,
+      styles,
+      experience,
+      portfolio,
+      message,
+    });
+    setLoading(false);
+    if (!res.success) {
+      setError(res.error || 'Could not submit application. Please check all fields.');
+      return;
+    }
+    setSubmitted({ whatsappDirectUrl: res.whatsappDirectUrl });
+    setName('');
+    setPhone('');
+    setEmail('');
+    setStyles('');
+    setExperience('');
+    setPortfolio('');
+    setMessage('');
   };
 
   if (submitted) {
     return (
       <div className="rounded-md border border-line bg-surface p-8 text-center space-y-4">
-        <div className="w-12 h-12 rounded-full bg-bl/10 text-bl flex items-center justify-center mx-auto">
+        <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
           <CheckCircle2 size={24} />
         </div>
         <h3 className="font-anton text-2xl uppercase tracking-tight text-ink">
           Application Received
         </h3>
         <p className="text-sm text-ink-2 max-w-md mx-auto leading-relaxed">
-          Thank you for applying to teach at Rhythmzz Academy of Dance. Our team will review your
-          profile and contact you via WhatsApp shortly.
+          Thank you for applying to teach at Rhythmzz Academy of Dance! Your profile and demo video link have been saved for our artistic director&apos;s review, and we&apos;ll reach out via WhatsApp shortly.
         </p>
+        <div className="flex flex-wrap justify-center gap-3 pt-2">
+          {submitted.whatsappDirectUrl && (
+            <a
+              href={submitted.whatsappDirectUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 rounded-md bg-emerald-600 text-white px-4 py-2 text-xs font-bold hover:bg-emerald-700"
+            >
+              <MessageCircle size={14} /> Also Follow Up on WhatsApp
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => setSubmitted(null)}
+            className="text-xs font-bold text-bl hover:underline px-3 py-2 cursor-pointer"
+          >
+            Submit Another Application
+          </button>
+        </div>
       </div>
     );
   }
@@ -130,12 +155,12 @@ export function TeachWithUsForm() {
 
       <div className="space-y-1">
         <label className="text-[11px] font-bold uppercase tracking-wider text-ink block">
-          Instagram / Video Link *
+          Demo / Audition Video or Instagram Link *
         </label>
         <Input
           type="text"
           required
-          placeholder="https://instagram.com/yourhandle or YouTube video"
+          placeholder="https://instagram.com/yourhandle or YouTube video link"
           value={portfolio}
           onChange={(e) => setPortfolio(e.target.value)}
         />
@@ -154,10 +179,24 @@ export function TeachWithUsForm() {
         />
       </div>
 
+      {error && (
+        <p className="text-xs font-medium text-danger bg-danger/10 border border-danger/30 rounded-md px-3 py-2">
+          {error}
+        </p>
+      )}
+
       <div className="pt-2">
-        <Button type="submit" variant="primary" className="w-full">
-          Submit Faculty Application
-          <ArrowUpRight size={14} className="ml-1" />
+        <Button type="submit" variant="primary" className="w-full" disabled={loading}>
+          {loading ? (
+            <>
+              <Loader2 size={14} className="animate-spin mr-1.5" /> Submitting Application…
+            </>
+          ) : (
+            <>
+              Submit Faculty Application
+              <ArrowUpRight size={14} className="ml-1" />
+            </>
+          )}
         </Button>
       </div>
     </form>

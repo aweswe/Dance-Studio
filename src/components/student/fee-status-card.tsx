@@ -15,14 +15,25 @@ const PAYMENTS_ENABLED =
     : true;
 
 interface FeeStatusCardProps {
-  status: "Paid" | "Due" | "Overdue" | "Pending Verification";
+  status: "Paid" | "Partial" | "Due" | "Overdue" | "Pending Verification";
   amountDue: number;
   dueDate: string;
   hasPending?: boolean;
+  paidAmount?: number;
+  expectedFee?: number;
+  payRemainingBalance?: boolean;
 }
 
-export function FeeStatusCard({ status, amountDue, dueDate, hasPending }: FeeStatusCardProps) {
-  const payMessage = `Hi Rhythmzz Academy! I would like to pay my fee of ₹${amountDue} (${status === 'Overdue' ? 'OVERDUE' : `due ${dueDate}`}). Please share the payment details.`;
+export function FeeStatusCard({
+  status,
+  amountDue,
+  dueDate,
+  hasPending,
+  paidAmount = 0,
+  expectedFee,
+  payRemainingBalance = false,
+}: FeeStatusCardProps) {
+  const payMessage = `Hi Rhythmzz Academy! I would like to pay my fee balance of ₹${amountDue} (${status === 'Overdue' ? 'OVERDUE' : `due ${dueDate}`}). Please share the payment details.`;
   const [upiBusy, setUpiBusy] = useState(false);
   const [upiMsg, setUpiMsg] = useState("");
 
@@ -38,7 +49,8 @@ export function FeeStatusCard({ status, amountDue, dueDate, hasPending }: FeeSta
   }
 
   const isPaid = status === "Paid";
-  const isPendingVerif = status === "Pending Verification" || hasPending;
+  const isPartial = status === "Partial";
+  const isPendingVerif = status === "Pending Verification" || (hasPending && !isPartial);
   const isOverdueState = status === "Overdue";
 
   return (
@@ -49,6 +61,13 @@ export function FeeStatusCard({ status, amountDue, dueDate, hasPending }: FeeSta
           <div className="flex items-center gap-2">
             <h2 className="font-anton text-3xl text-ink tracking-tight">Paid</h2>
             <Badge variant="green">Covered</Badge>
+          </div>
+        ) : isPartial ? (
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="font-anton text-3xl text-ink tracking-tight">₹{amountDue} due</h2>
+            <Badge variant="blue" className="bg-amber-500/10 text-amber-800 border-amber-500/30 font-bold">
+              Partial Paid (₹{paidAmount} of ₹{expectedFee ?? paidAmount + amountDue})
+            </Badge>
           </div>
         ) : isPendingVerif ? (
           <div className="flex items-center gap-2">
@@ -73,6 +92,8 @@ export function FeeStatusCard({ status, amountDue, dueDate, hasPending }: FeeSta
         <p className="text-sm text-ink-2 mt-2">
           {isPaid
             ? "This month is covered."
+            : isPartial
+            ? `₹${paidAmount} recorded so far. Remaining balance: ₹${amountDue} (due by ${dueDate}).`
             : isPendingVerif
             ? "Payment reported via UPI — awaiting academy staff verification and official receipt generation."
             : isOverdueState
@@ -84,7 +105,10 @@ export function FeeStatusCard({ status, amountDue, dueDate, hasPending }: FeeSta
       {!isPaid && !isPendingVerif && (
         PAYMENTS_ENABLED ? (
           <div className="flex flex-col gap-2 items-stretch sm:items-end">
-            <PayNowButton amount={amountDue} />
+            <PayNowButton
+              amount={amountDue}
+              payRemainingBalance={payRemainingBalance || isPartial}
+            />
             <a
               href={whatsappLink(payMessage)}
               target="_blank"

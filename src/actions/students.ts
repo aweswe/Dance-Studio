@@ -236,24 +236,27 @@ export async function updateStudent(studentId: string, data: UpdateStudentData) 
     return { success: false, error: parsed.error.issues[0]?.message ?? 'Invalid student data' };
   }
   const d = parsed.data;
+  const admin = createAdminSupabase();
 
   // Batch move → programme follows the new batch
   let programmeId = d.programmeId ?? null;
   if (d.batchId) {
-    const { data: batch } = await supabase
+    const { data: batch } = await (admin as any)
       .from('batches')
       .select('programme_id')
       .eq('id', d.batchId)
-      .single();
-    if (!batch) return { success: false, error: 'Batch not found' };
+      .maybeSingle();
+    if (!batch) return { success: false, error: 'Selected batch not found' };
     programmeId = batch.programme_id;
   }
 
-  const { data: current } = await supabase
+  const { data: current } = await (admin as any)
     .from('students')
-    .select('batch_id')
+    .select('batch_id, auth_id')
     .eq('id', studentId)
-    .single();
+    .maybeSingle();
+
+  if (!current) return { success: false, error: 'Student not found' };
 
   const normalizedPhone = d.phone ? normalizeIndianPhone(d.phone) : null;
   const normalizedParentPhone = d.parentPhone ? normalizeIndianPhone(d.parentPhone) : null;
@@ -273,7 +276,7 @@ export async function updateStudent(studentId: string, data: UpdateStudentData) 
   };
   if (d.email !== undefined) payload.email = d.email || null;
 
-  let { error } = await supabase
+  let { error } = await (admin as any)
     .from('students')
     .update({
       ...payload,
@@ -282,21 +285,20 @@ export async function updateStudent(studentId: string, data: UpdateStudentData) 
         parent_phone: normalizedParentPhone,
         parent_relationship: d.parentRelationship,
       } : {}),
-    } as any)
+    })
     .eq('id', studentId);
 
   if (error) {
-    const { error: retryError } = await supabase
+    const { error: retryError } = await (admin as any)
       .from('students')
-      .update(payload as any)
+      .update(payload)
       .eq('id', studentId);
     error = retryError;
   }
   if (error) return { success: false, error: error.message };
 
-  const admin = createAdminSupabase();
   const { syncBatchCount } = await import('@/actions/enrollment');
-  const oldBatchId = (current as any)?.batch_id;
+  const oldBatchId = current.batch_id;
   const newBatchId = d.batchId ?? null;
 
   if (oldBatchId !== newBatchId) {
@@ -308,18 +310,165 @@ export async function updateStudent(studentId: string, data: UpdateStudentData) 
     await syncBatchCount(admin, newBatchId);
   }
 
+  revalidatePath('/admin');
   revalidatePath('/admin/students');
   revalidatePath('/admin/students/' + studentId);
+  revalidatePath('/admin/classes');
+  revalidatePath('/admin/fees');
+  revalidatePath('/student');
+  revalidatePath('/student/classes');
+  revalidatePath('/student/schedule');
+  revalidatePath('/student/fees');
   return { success: true };
+}
+
+export async function assignStudentBatch(
+  studentId: string,
+  batchId: string | null,
+  activateIfPending = true,
+) {
+  const supabase = await createServerSupabase();
+  if (!(await isAdmin(supabase))) return { success: false, error: 'Not authorized' };
+
+  const admin = createAdminSupabase();
+  const { data: current } = await (admin as any)
+    .from('students')
+    .select('id, batch_id, programme_id, status')
+    .eq('id', studentId)
+    .maybeSingle();
+
+  if (!current) return { success: false, error: 'Student not found' };
+
+  let nextProgrammeId: string | null = current.programme_id ?? null;
+  if (batchId) {
+    const { data: batch } = await (admin as any)
+      .from('batches')
+      .select('id, programme_id')
+      .eq('id', batchId)
+      .maybeSingle();
+    if (!batch) return { success: false, error: 'Selected batch was not found' };
+    nextProgrammeId = batch.programme_id;
+  }
+
+  const nextStatus =
+    activateIfPending && batchId && current.status === 'pending' ? 'active' : current.status;
+
+  const { error } = await (admin as any)
+    .from('students')
+    .update({
+      batch_id: batchId || null,
+      programme_id: nextProgrammeId,
+      status: nextStatus,
+    })
+    .eq('id', studentId);
+
+  if (error) return { success: false, error: error.message };
+
+  const { syncBatchCount } = await import('@/actions/enrollment');
+  if (current.batch_id !== batchId) {
+    await Promise.all([syncBatchCount(admin, current.batch_id), syncBatchCount(admin, batchId)]);
+  } else if (batchId) {
+    await syncBatchCount(admin, batchId);
+  }
+
+  revalidatePath('/admin/students');
+  revalidatePath('/admin/students/' + studentId);
+  revalidatePath('/admin/classes');
+  revalidatePath('/admin/fees');
+  revalidatePath('/student');
+  revalidatePath('/student/classes');
+  revalidatePath('/student/schedule');
+  return { success: true };
+}
+
+export async function deleteStudent(studentId: string, deleteAuthLogin = true) {
+  const supabase = await createServerSupabase();
+  if (!(await isAdmin(supabase))) return { success: false, error: 'Not authorized' };
+
+  const admin = createAdminSupabase();
+  const { data: student } = await (admin as any)
+    .from('students')
+    .select('id, name, batch_id, auth_id')
+    .eq('id', studentId)
+    .maybeSingle();
+
+  if (!student) return { success: false, error: 'Student record not found' };
+
+  // Unlink financial order references before clearing student-scoped records
+  await (admin as any)
+    .from('payment_orders')
+    .update({ student_id: null })
+    .eq('student_id', studentId);
+
+  // Remove student-scoped dependent records so FK constraints never block cleanup
+  const dependentTables = [
+    'batch_waitlist',
+    'leave_requests',
+    'batch_switch_requests',
+    'attendance',
+    'kuchipudi_progress',
+    'certificates',
+    'fee_payments',
+  ];
+  for (const tbl of dependentTables) {
+    try {
+      await (admin as any).from(tbl).delete().eq('student_id', studentId);
+    } catch {
+      // Ignore if optional table isn't populated
+    }
+  }
+
+  const { error: delErr } = await (admin as any)
+    .from('students')
+    .delete()
+    .eq('id', studentId);
+
+  if (delErr) {
+    return { success: false, error: delErr.message };
+  }
+
+  if (student.batch_id) {
+    const { syncBatchCount } = await import('@/actions/enrollment');
+    await syncBatchCount(admin, student.batch_id);
+  }
+
+  // Safely clean up the associated portal login if requested & not shared with siblings/staff
+  let deletedAuthUser = false;
+  if (deleteAuthLogin && student.auth_id) {
+    const [{ data: profile }, { count: remainingSiblings }] = await Promise.all([
+      (admin as any).from('users').select('role').eq('id', student.auth_id).maybeSingle(),
+      (admin as any).from('students').select('id', { count: 'exact', head: true }).eq('auth_id', student.auth_id),
+    ]);
+
+    const role = profile?.role;
+    if ((remainingSiblings ?? 0) === 0 && (!role || role === 'student')) {
+      try {
+        await (admin as any).from('site_content').delete().eq('content_key', `terms_acceptance:${student.auth_id}`);
+      } catch {
+        // Ignore if site_content entry absent
+      }
+      await (admin as any).from('users').delete().eq('id', student.auth_id);
+      const { error: authDelErr } = await admin.auth.admin.deleteUser(student.auth_id);
+      if (!authDelErr) deletedAuthUser = true;
+    }
+  }
+
+  revalidatePath('/admin');
+  revalidatePath('/admin/students');
+  revalidatePath('/admin/fees');
+  revalidatePath('/admin/classes');
+  return { success: true, deletedAuthUser };
 }
 
 export async function getStudentsAction({ limit = 10, cursor = null, search = '', status }: { limit?: number, cursor?: string | null, search?: string, status?: string }) {
   const supabase = await createServerSupabase();
+  if (!(await isAdmin(supabase))) return { data: [], nextCursor: null };
+  const admin = createAdminSupabase();
 
-  let query = supabase
+  let query = (admin as any)
     .from('students')
     .select(`
-      id, name, phone, status, created_at, auth_id,
+      id, name, phone, email, status, created_at, auth_id, batch_id,
       batch:batches (
         name,
         days,
@@ -335,7 +484,7 @@ export async function getStudentsAction({ limit = 10, cursor = null, search = ''
     query = query.lt('created_at', cursor);
   }
   if (search) {
-    query = query.or(`name.ilike.%${search}%,phone.ilike.%${search}%`);
+    query = query.or(`name.ilike.%${search}%,phone.ilike.%${search}%,email.ilike.%${search}%`);
   }
   if (status && status !== 'all') {
     query = query.eq('status', status);
