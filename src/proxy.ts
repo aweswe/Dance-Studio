@@ -174,8 +174,11 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  // Redirect logged-in users away from login pages (ONLY when not resetting password, completing onboarding, or accepting terms)
+  // Redirect logged-in users away from login pages (ONLY on page navigation, never blocking Server Actions / POST)
   if (pathname === "/login" || pathname === "/admin-login") {
+    if (request.method !== "GET" || request.headers.has("next-action")) {
+      return response;
+    }
     if (user) {
       const sp = request.nextUrl.searchParams;
       const mode = sp.get("mode");

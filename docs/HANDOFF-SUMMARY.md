@@ -62,28 +62,29 @@ The testing report highlighted a disconnect between the website, PhonePe gateway
 
 ## 3. What’s Done vs. What Is Not Done Yet
 
-### Completed (in code on this branch)
-- All 12 code fixes above + new migration file (`supabase/migrations/0024_consolidated_fixes.sql`), email templates (`supabase/email-templates/`), and updated test suite.
-- Local verification passed: `npx tsc --noEmit` (0 errors), `npm test` (12 files, 93/93 tests passing), ESLint across all changed/new files (0 errors), `npm run build` (`next build --webpack`), 24 live `next start` route/asset/guard checks, and headless Chrome Playwright UI checks.
+### Completed & Verified Live (Code + Live Supabase Database)
+- All 12 code fixes above + migrations applied cleanly to live Supabase (`0020`, `0021`, `0022`, `0024`, plus `receipt_url` backfill on confirmed payments), email templates added under `supabase/email-templates/`, and expanded unit tests.
+- Automated & live E2E verification passed:
+  - `npx tsc --noEmit` (`0` errors) and `npm test` (`12` test files, `93/93` passing).
+  - ESLint on all modified/new files (`0` errors) and `npm run build` (`next build --webpack`).
+  - Live database checks confirming expanded `payment_orders` plans (`annual`, `custom`, `studio_rental`), multiple same-month partial `fee_payments`, `terms_accepted_at` / `terms_version` columns, `supabase_keepalive`, and `resolve_batch_switch_request_atomic`.
+  - Full live headless Chrome E2E suite against built `next start` + live Supabase DB (`0` uncaught errors): verified API duplicate-pay `409` guard, Studio Rental end-time validation, all 6 Stage Reel videos + Gear store, `/pay/[token]` custom & receipt links, Student sign-in + mandatory scrollable Terms gate + DB timestamp persistence + partial balance/receipt view + paid batch self-selection + repeat sign-in, Admin Dashboard/Fees/Links/Students/Instructor Edit/Rental/Trainer Apps views, and Instructor login (`/login` & `/admin-login`) + Terms gate.
 
 ### Pending / External Operational Steps (Not Yet Done Live)
-1. **Production Deployment (Vercel):** Changes must be merged/deployed from the pushed branch to go live on `rhythmzzdance.com`.
-2. **Apply Database Migration in Supabase:** `supabase/migrations/0024_consolidated_fixes.sql` has not yet been executed in the live Supabase SQL Editor (the codebase uses safe fallbacks until applied).
-3. **Update Supabase Auth Email Templates:** The 3 OTP-enabled email templates (`magic-link.html`, `confirm-signup.html`, `reset-password.html`) still need to be pasted into Supabase Dashboard → Authentication → Email Templates so emails show 6-digit `{{ .Token }}` OTPs alongside links.
-4. **Restore WATI Subscription Billing:** Live WATI API testing returned `403` due to an outstanding WATI invoice, blocking automated server-side WhatsApp dispatches until billing is cleared (1-click `wa.me` share buttons work immediately in the meantime).
-5. **Post-Deploy Live Production Smoke Testing:** Real-world live testing on the deployed domain (₹10 PhonePe checkout end-to-end webhook, real email OTP + password reset delivery, live authenticated Student/Instructor/Admin portal flows, Studio Rental approval-to-payment conversion, and Teach With Us submission) must be completed after deploy.
-6. **Pre-existing Lint Issues in Untouched Files:** A repo-wide `npm run lint` still flags 9 pre-existing lint errors in untouched files (`src/app/student/leave/page.tsx`, `src/components/student/leave-form.tsx`, `src/components/public/programme-pricing-board.tsx`, `src/components/shared/navigation-progress.tsx`, and `src/app/(public)/syllabus/kuchipudi/page.tsx`).
+1. **Production Deployment (Vercel):** Deploy `fix/consolidated-bug-report-handoff` (or merge into `main`) to go live on `rhythmzzdance.com`.
+2. **Update Supabase Auth Email Templates:** Paste the 3 OTP-enabled templates (`magic-link.html`, `confirm-signup.html`, `reset-password.html` under `supabase/email-templates/`) into Supabase Dashboard → Authentication → Email Templates so emails show 6-digit `{{ .Token }}` OTPs alongside links.
+3. **Restore WATI Subscription Billing:** Live WATI API returned `403` due to an outstanding WATI invoice, blocking automated server-side WhatsApp dispatches until settled (1-click `wa.me` share buttons work immediately in the meantime).
+4. **Post-Deploy Real-World UAT:** Run a real ₹10 live PhonePe checkout end-to-end webhook and verify real email OTP delivery on `rhythmzzdance.com` once deployed.
+5. **Pre-existing Lint Issues in Untouched Files:** A repo-wide `npm run lint` still flags 9 pre-existing lint errors in untouched files (`src/app/student/leave/page.tsx`, `src/components/student/leave-form.tsx`, `src/components/public/programme-pricing-board.tsx`, `src/components/shared/navigation-progress.tsx`, and `src/app/(public)/syllabus/kuchipudi/page.tsx`).
 
 ---
 
 ## 4. Next Steps Checklist (Go-Live Order)
 
 1. **Clear WATI Account Billing** in the WATI dashboard so automated WhatsApp notifications resume.
-2. **Run `supabase/migrations/0024_consolidated_fixes.sql`** in **Supabase Dashboard → SQL Editor**.
-3. **Paste Email Templates** from `supabase/email-templates/` (`magic-link.html`, `confirm-signup.html`, `reset-password.html`) into **Supabase Dashboard → Authentication → Email Templates** and confirm Redirect URLs include `/api/auth/callback`, `/login`, and `/admin-login`.
-4. **Deploy This Branch** to Vercel / merge into `main` once reviewed.
-5. **Execute End-to-End Live UAT** on `rhythmzzdance.com`:
-   - Custom discounted payment link (`/pay/...`) & partial payment → PhonePe → receipt & Student Portal verification.
-   - Manual cash payment + batch assignment + test account deletion in Admin.
-   - Instructor Edit profile + First-Time Setup / Password / OTP / Forgot Password + Mandatory Scrollable Terms gate.
-   - Studio Rental approval (verifying `Pending` until paid → `Confirmed` after PhonePe payment) & Teach With Us submission → `/admin/trainer-applications`.
+2. **Paste Email Templates** from `supabase/email-templates/` (`magic-link.html`, `confirm-signup.html`, `reset-password.html`) into **Supabase Dashboard → Authentication → Email Templates** and confirm Redirect URLs include `/api/auth/callback`, `/login`, and `/admin-login`.
+3. **Deploy Branch `fix/consolidated-bug-report-handoff`** to Vercel / merge into `main`.
+4. **Execute Final Production UAT** on `rhythmzzdance.com`:
+   - Live ₹10 PhonePe custom link checkout → webhook receipt & Student Portal verification.
+   - Real email 6-digit OTP signup + Forgot Password recovery.
+   - Studio Rental availability approval → customer PhonePe payment → auto `confirmed`, plus Teach With Us alert verification.

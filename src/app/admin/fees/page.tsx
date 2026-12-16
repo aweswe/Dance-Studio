@@ -32,7 +32,7 @@ export default async function FeesPage() {
       (admin as any)
         .from('payment_orders')
         .select(
-          'id, razorpay_order_id, gateway_provider, amount, status, plan, student_id, student_name, student_phone, student_email, programme_id, batch_id, phonepe_transaction_id, razorpay_payment_id, webhook_payload, created_at, programme:programmes(name), batch:batches(name)',
+          'id, razorpay_order_id, gateway_provider, amount, status, plan, student_id, student_name, student_phone, student_email, programme_id, batch_id, phonepe_transaction_id, webhook_payload, created_at, programme:programmes(name), batch:batches(name)',
         )
         .order('created_at', { ascending: false })
         .limit(150),
