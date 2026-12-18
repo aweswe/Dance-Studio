@@ -1,11 +1,11 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
+import { createClient, createImplicitAuthClient } from "@/lib/supabase/client";
 import { ACADEMY } from "@/lib/utils/constants";
 import { recordTermsAcceptance } from "@/actions/terms";
-import { resolvePostLoginDestination } from "@/actions/profile";
+import { checkStaffEmailAllowed, resolvePostLoginDestination } from "@/actions/profile";
 import { ArrowRight, CheckCircle2, Eye, EyeOff, FileText, KeyRound } from "lucide-react";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Input } from "@/components/ui/input";
@@ -14,11 +14,17 @@ import { TermsAcceptanceModal } from "@/components/auth/terms-acceptance-modal";
 import { triggerActionLoader, dismissActionLoader } from "@/components/shared/navigation-progress";
 
 type StaffMode = "password" | "otp" | "forgot";
+const emptySubscribe = () => () => {};
 
 function AdminLoginForm() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const supabase = createClient();
+  const isHydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
 
   const urlMode = searchParams.get("mode");
   const [mode, setMode] = useState<StaffMode>(
@@ -39,8 +45,18 @@ function AdminLoginForm() {
 
   const [agreedTerms, setAgreedTerms] = useState(false);
   const [termsModalOpen, setTermsModalOpen] = useState(false);
-  const [error, setError] = useState("");
+  const [pendingStaffAction, setPendingStaffAction] = useState<"none" | "login" | "otp">("none");
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [error, setError] = useState(
+    () => searchParams.get("error_description") || searchParams.get("error") || "",
+  );
   const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendCooldown]);
 
   useEffect(() => {
     const {
@@ -53,11 +69,15 @@ function AdminLoginForm() {
     });
 
     const m = searchParams.get("mode");
-    if (m === "reset-password" || m === "set-password") {
-      return () => subscription.unsubscribe();
-    }
-
     supabase.auth.getUser().then(async ({ data: { user } }) => {
+      if (m === "reset-password" || m === "set-password") {
+        if (!user) {
+          setStep("main");
+          setMode("forgot");
+          setError("Your password reset session is missing or expired. Request a fresh reset link or recovery code.");
+        }
+        return;
+      }
       if (!user) return;
       const res = await resolvePostLoginDestination();
       if (res.role === "admin" || res.role === "instructor") {
@@ -71,7 +91,8 @@ function AdminLoginForm() {
 
   async function finishStaffRouting(savePwd?: string) {
     if (savePwd && savePwd.length >= 6) {
-      await supabase.auth.updateUser({ password: savePwd });
+      const { error: pwdErr } = await supabase.auth.updateUser({ password: savePwd });
+      if (pwdErr) throw pwdErr;
     }
     const resolved = await resolvePostLoginDestination();
     if (resolved.role === "admin") {
@@ -93,13 +114,8 @@ function AdminLoginForm() {
     await supabase.auth.signOut();
   }
 
-  async function handleLogin(e: React.FormEvent) {
-    e.preventDefault();
+  async function performPasswordLogin() {
     setError("");
-    if (!agreedTerms) {
-      setTermsModalOpen(true);
-      return;
-    }
     setIsLoading(true);
     try {
       const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
@@ -117,30 +133,59 @@ function AdminLoginForm() {
     }
   }
 
-  async function handleSendStaffOtp(e: React.FormEvent) {
+  async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     if (!agreedTerms) {
+      setPendingStaffAction("login");
       setTermsModalOpen(true);
+      return;
+    }
+    await performPasswordLogin();
+  }
+
+  async function performSendStaffOtp() {
+    setError("");
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError("Enter your registered staff or instructor email.");
       return;
     }
     setIsLoading(true);
     try {
-      const { error: otpErr } = await supabase.auth.signInWithOtp({
-        email: email.trim().toLowerCase(),
+      const check = await checkStaffEmailAllowed(cleanEmail);
+      if (!check.allowed) {
+        setError(check.error || "Email not registered as Academy staff or instructor.");
+        return;
+      }
+      const implicitClient = createImplicitAuthClient();
+      const { error: otpErr } = await implicitClient.auth.signInWithOtp({
+        email: cleanEmail,
         options: {
-          shouldCreateUser: false,
-          emailRedirectTo: `${window.location.origin}/api/auth/callback?next=${encodeURIComponent("/admin-login?mode=set-password")}`,
+          shouldCreateUser: true,
+          emailRedirectTo: `${window.location.origin}/auth/confirm`,
         },
       });
       if (otpErr) throw otpErr;
       setOtp("");
       setStep("otp_verify");
+      setResendCooldown(45);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send login OTP");
     } finally {
       setIsLoading(false);
     }
+  }
+
+  async function handleSendStaffOtp(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (!agreedTerms) {
+      setPendingStaffAction("otp");
+      setTermsModalOpen(true);
+      return;
+    }
+    await performSendStaffOtp();
   }
 
   async function handleVerifyStaffOtp(e: React.FormEvent) {
@@ -168,9 +213,13 @@ function AdminLoginForm() {
     setError("");
     setIsLoading(true);
     try {
-      const { error: rErr } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
-        redirectTo: `${window.location.origin}/api/auth/callback?next=${encodeURIComponent("/admin-login?mode=reset-password")}`,
-      });
+      const implicitClient = createImplicitAuthClient();
+      const { error: rErr } = await implicitClient.auth.resetPasswordForEmail(
+        email.trim().toLowerCase(),
+        {
+          redirectTo: `${window.location.origin}/auth/confirm`,
+        },
+      );
       if (rErr) throw rErr;
       setRecoverySent(true);
       setInfoMsg("Recovery code & reset link sent to your email.");
@@ -184,6 +233,10 @@ function AdminLoginForm() {
   async function handleRecoveryOtpReset(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    if (otp.trim().length < 6 || otp.trim().length > 8) {
+      setError("Enter the 6–8 digit recovery code from your email.");
+      return;
+    }
     if (newPassword.length < 6 || newPassword !== confirmPassword) {
       setError("Passwords must match and be at least 6 characters.");
       return;
@@ -236,7 +289,7 @@ function AdminLoginForm() {
       }
     >
       {step === "main" && (
-        <div className="space-y-4">
+        <div className="space-y-4" data-hydrated={isHydrated ? "true" : "false"}>
           {mode !== "forgot" && (
             <div className="grid grid-cols-2 rounded-lg border border-line bg-canvas-muted p-1 text-xs font-bold">
               <button
@@ -261,7 +314,7 @@ function AdminLoginForm() {
                   mode === "otp" ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink"
                 }`}
               >
-                Instructor OTP / Setup
+                Magic Link / OTP
               </button>
             </div>
           )}
@@ -326,7 +379,10 @@ function AdminLoginForm() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setTermsModalOpen(true)}
+                  onClick={() => {
+                    setPendingStaffAction("none");
+                    setTermsModalOpen(true);
+                  }}
                   className="inline-flex items-center gap-1 text-xs font-bold text-bl hover:underline cursor-pointer"
                 >
                   <FileText size={12} /> {agreedTerms ? "Review Terms" : "Read & Accept"}
@@ -335,7 +391,7 @@ function AdminLoginForm() {
 
               {error && <p className="text-xs text-danger">{error}</p>}
 
-              <Button type="submit" className="w-full" disabled={isLoading} isLoading={isLoading}>
+              <Button type="submit" className="w-full" disabled={!isHydrated || isLoading} isLoading={isLoading}>
                 {agreedTerms ? "Sign in" : "Read Terms & Sign in"} <ArrowRight className="w-3.5 h-3.5" />
               </Button>
             </form>
@@ -344,7 +400,7 @@ function AdminLoginForm() {
           {mode === "otp" && (
             <form onSubmit={handleSendStaffOtp} className="space-y-4">
               <p className="text-xs text-ink-2">
-                New or passwordless Instructor? Enter your invited email to receive a 6-digit login code and optionally set a password.
+                New or passwordless Instructor? Enter your invited email to receive a one-time login code &amp; magic link and optionally set a password.
               </p>
               <Input
                 type="email"
@@ -375,15 +431,18 @@ function AdminLoginForm() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setTermsModalOpen(true)}
+                  onClick={() => {
+                    setPendingStaffAction("none");
+                    setTermsModalOpen(true);
+                  }}
                   className="inline-flex items-center gap-1 text-xs font-bold text-bl hover:underline cursor-pointer"
                 >
                   <FileText size={12} /> {agreedTerms ? "Review Terms" : "Read & Accept"}
                 </button>
               </div>
               {error && <p className="text-xs text-danger">{error}</p>}
-              <Button type="submit" className="w-full" disabled={isLoading} isLoading={isLoading}>
-                Send 6-Digit OTP <ArrowRight className="w-3.5 h-3.5" />
+              <Button type="submit" className="w-full" disabled={!isHydrated || isLoading} isLoading={isLoading}>
+                Send Email OTP &amp; Link <ArrowRight className="w-3.5 h-3.5" />
               </Button>
             </form>
           )}
@@ -399,7 +458,7 @@ function AdminLoginForm() {
                   onChange={(e) => setEmail(e.target.value)}
                   required
                 />
-                <Button type="submit" className="w-full" disabled={isLoading} isLoading={isLoading}>
+                <Button type="submit" className="w-full" disabled={!isHydrated || isLoading} isLoading={isLoading}>
                   {recoverySent ? "Resend Reset Code & Link" : "Send Reset Email"}
                 </Button>
               </form>
@@ -410,12 +469,12 @@ function AdminLoginForm() {
                     type="text"
                     inputMode="numeric"
                     autoComplete="one-time-code"
-                    pattern="\d{6}"
-                    maxLength={6}
+                    pattern="\d{6,8}"
+                    maxLength={8}
                     value={otp}
-                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    placeholder="6-digit OTP"
-                    className="w-full min-h-11 bg-canvas-muted border border-line rounded-md px-3.5 text-center font-mono tracking-[0.3em] text-lg text-ink"
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                    placeholder="6–8 digit OTP"
+                    className="w-full min-h-11 bg-canvas-muted border border-line rounded-md px-3.5 text-center font-mono tracking-[0.25em] text-lg text-ink"
                   />
                   <Input
                     type="password"
@@ -459,48 +518,75 @@ function AdminLoginForm() {
       {step === "otp_verify" && (
         <form onSubmit={handleVerifyStaffOtp} className="space-y-4">
           <p className="text-xs text-ink-2 text-center">
-            Enter the 6-digit verification code sent to <span className="font-semibold text-ink">{email}</span>
+            Enter the verification code sent to <span className="font-semibold text-ink">{email}</span> (or click the magic link in your email).
           </p>
           <input
             type="text"
             inputMode="numeric"
             autoComplete="one-time-code"
-            pattern="\d{6}"
-            maxLength={6}
+            pattern="\d{6,8}"
+            maxLength={8}
             value={otp}
-            onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
-            placeholder="000000"
-            className="w-full min-h-12 bg-canvas-muted border border-line rounded-md px-4 text-ink text-center text-2xl tracking-[0.4em] font-mono"
+            onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 8))}
+            placeholder="Verification code"
+            className="w-full min-h-12 bg-canvas-muted border border-line rounded-md px-4 text-ink text-center text-2xl tracking-[0.3em] font-mono"
             autoFocus
           />
           {error && <p className="text-xs text-danger">{error}</p>}
-          <Button type="submit" className="w-full" disabled={isLoading || otp.length !== 6} isLoading={isLoading}>
+          <Button type="submit" className="w-full" disabled={isLoading || otp.length < 6} isLoading={isLoading}>
             Verify &amp; Enter Staff Portal
           </Button>
-          <button
-            type="button"
-            onClick={() => setStep("main")}
-            className="w-full text-xs text-ink-3 hover:text-ink cursor-pointer"
-          >
-            Back
-          </button>
+          <div className="flex items-center justify-between text-xs pt-1">
+            <button
+              type="button"
+              disabled={resendCooldown > 0 || isLoading}
+              onClick={performSendStaffOtp}
+              className="text-bl font-semibold hover:underline disabled:opacity-50 cursor-pointer"
+            >
+              {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend OTP"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStep("main");
+                setOtp("");
+                setError("");
+              }}
+              className="text-ink-3 hover:text-ink cursor-pointer"
+            >
+              Back
+            </button>
+          </div>
         </form>
       )}
 
       {step === "reset_password" && (
         <form onSubmit={handleSaveNewPassword} className="space-y-4">
           {infoMsg && <p className="text-xs text-emerald-700 bg-emerald-50 p-3 rounded border border-emerald-200">{infoMsg}</p>}
+          <div>
+            <label className="text-xs font-medium text-ink-2 mb-1 block">New Password (min. 6 chars)</label>
+            <div className="relative">
+              <input
+                type={showPwd ? "text" : "password"}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                minLength={6}
+                required
+                className="w-full min-h-11 bg-canvas-muted border border-line rounded-md px-3.5 pr-10 text-sm text-ink focus:outline-none focus:border-bl/60"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPwd((v) => !v)}
+                aria-label={showPwd ? "Hide password" : "Show password"}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink cursor-pointer"
+              >
+                {showPwd ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </div>
           <Input
-            type="password"
-            label="New Password"
-            autoComplete="new-password"
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            minLength={6}
-            required
-          />
-          <Input
-            type="password"
+            type={showPwd ? "text" : "password"}
             label="Confirm New Password"
             autoComplete="new-password"
             value={confirmPassword}
@@ -512,15 +598,37 @@ function AdminLoginForm() {
           <Button type="submit" className="w-full" disabled={isLoading} isLoading={isLoading}>
             Save Password &amp; Continue
           </Button>
+          <button
+            type="button"
+            onClick={() => {
+              setStep("main");
+              setMode("password");
+              setError("");
+              setInfoMsg("");
+            }}
+            className="w-full text-xs text-ink-3 hover:text-ink cursor-pointer"
+          >
+            &larr; Back to Staff Sign In
+          </button>
         </form>
       )}
 
       <TermsAcceptanceModal
         isOpen={termsModalOpen}
-        onClose={() => setTermsModalOpen(false)}
+        onClose={() => {
+          setTermsModalOpen(false);
+          setPendingStaffAction("none");
+        }}
         onAccept={() => {
           setAgreedTerms(true);
           setTermsModalOpen(false);
+          const nextAction = pendingStaffAction;
+          setPendingStaffAction("none");
+          if (nextAction === "login") {
+            setTimeout(() => performPasswordLogin(), 50);
+          } else if (nextAction === "otp") {
+            setTimeout(() => performSendStaffOtp(), 50);
+          }
         }}
         role="instructor"
         fullTermsHref="/instructor-terms"

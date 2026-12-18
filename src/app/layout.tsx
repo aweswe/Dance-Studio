@@ -104,6 +104,7 @@ export const metadata: Metadata = {
 
 import { ThemeInitializer } from "@/components/shared/theme-initializer";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
+import { AuthFragmentCatcher } from "@/components/shared/auth-fragment-catcher";
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -120,6 +121,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
       </head>
       <body className="min-h-full flex flex-col font-body overflow-x-hidden w-full max-w-full">
+        <AuthFragmentCatcher />
         <NavigationProgress />
         <ThemeInitializer />
         {children}

@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useState, useEffect } from "react";
+import { Suspense, useState, useEffect, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
+import { createClient, createImplicitAuthClient } from "@/lib/supabase/client";
 import { completeStudentOnboarding, resolvePostLoginDestination } from "@/actions/profile";
 import { recordTermsAcceptance } from "@/actions/terms";
 import { ACADEMY } from "@/lib/utils/constants";
@@ -23,16 +23,17 @@ import { Button } from "@/components/ui/button";
 import { TermsAcceptanceModal } from "@/components/auth/terms-acceptance-modal";
 import { triggerActionLoader, dismissActionLoader } from "@/components/shared/navigation-progress";
 
-type AuthMode = "signin" | "signup" | "otp_login" | "forgot";
+type AuthMode = "signin" | "otp_login" | "forgot";
 type StepState = "main" | "otp_verify" | "reset_password" | "phone_prompt";
 
 const DRAFT_KEY = "rhy_login_draft_v1";
+const emptySubscribe = () => () => {};
 
 function authErrorFromSearch(params: URLSearchParams): string {
   const err = params.get("error_description") || params.get("error");
   if (!err) return "";
   if (err.toLowerCase().includes("unsupported") || err.toLowerCase().includes("not enabled")) {
-    return "Google Sign-In is not enabled in Supabase Auth Providers. Use Email + Password or 6-Digit Email OTP below.";
+    return "Google Sign-In is not enabled in Supabase Auth Providers. Use Email + Password or Email OTP below.";
   }
   return err;
 }
@@ -41,13 +42,17 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const supabase = createClient();
+  const isHydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
 
   const initialModeParam = searchParams.get("mode");
   const initialStepParam = searchParams.get("step");
 
   const [mode, setMode] = useState<AuthMode>(() => {
-    if (initialModeParam === "signup") return "signup";
-    if (initialModeParam === "otp") return "otp_login";
+    if (initialModeParam === "otp" || initialModeParam === "signup") return "otp_login";
     if (initialModeParam === "forgot") return "forgot";
     return "signin";
   });
@@ -74,7 +79,7 @@ function LoginForm() {
 
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [termsModalOpen, setTermsModalOpen] = useState(false);
-  const [postAcceptAction, setPostAcceptAction] = useState<"none" | "google" | "submit_signup" | "submit_otp">("none");
+  const [postAcceptAction, setPostAcceptAction] = useState<"none" | "google" | "submit_otp">("none");
 
   const [error, setError] = useState(() => authErrorFromSearch(searchParams));
   const [infoMsg, setInfoMsg] = useState("");
@@ -95,7 +100,9 @@ function LoginForm() {
           if (draft.email) setEmail(draft.email);
           if (draft.name) setName(draft.name);
           if (draft.phone) setPhone(draft.phone);
-          if (draft.mode) setMode(draft.mode);
+          if (draft.mode && !new URLSearchParams(window.location.search).get("mode")) {
+            setMode(draft.mode === "signup" ? "otp_login" : draft.mode);
+          }
         }
       } catch {
         // ignore
@@ -137,28 +144,38 @@ function LoginForm() {
     async function syncSession() {
       const urlMode = searchParams.get("mode");
       const urlStep = searchParams.get("step");
+      const urlTokenHash = searchParams.get("token_hash");
+      const urlCode = searchParams.get("code");
 
-      // Let user finish explicit recovery / password-setup screens cleanly
-      if (urlMode === "reset-password" || urlMode === "set-password") {
-        setStep("reset_password");
+      if (urlTokenHash) {
+        router.replace(`/auth/confirm?${searchParams.toString()}`);
+        return;
+      }
+      if (urlCode) {
+        router.replace(`/api/auth/callback?${searchParams.toString()}`);
         return;
       }
 
       const { data } = await supabase.auth.getUser();
-      if (cancelled || !data?.user) return;
+      if (cancelled) return;
+
+      // Let user finish explicit recovery / password-setup screens only when session is active
+      if (urlMode === "reset-password" || urlMode === "set-password") {
+        if (data?.user) {
+          setStep("reset_password");
+        } else {
+          setMode("forgot");
+          setStep("main");
+          setError("Your password reset session is missing or expired. Enter your email below for a fresh recovery code or reset link.");
+        }
+        return;
+      }
+
+      if (!data?.user) return;
 
       if (urlStep === "phone") {
         setStep("phone_prompt");
         return;
-      }
-
-      // If arriving from email confirmation link while signing up with draft data, finish saving password/terms/phone
-      if (urlMode === "complete-signup") {
-        try {
-          if (termsAccepted) {
-            await recordTermsAcceptance("student");
-          }
-        } catch {}
       }
 
       const resolved = await resolvePostLoginDestination();
@@ -188,7 +205,8 @@ function LoginForm() {
     nameValue?: string;
   }) {
     if (opts?.saveNewPassword && opts.saveNewPassword.length >= 6) {
-      await supabase.auth.updateUser({ password: opts.saveNewPassword });
+      const { error: pwdErr } = await supabase.auth.updateUser({ password: opts.saveNewPassword });
+      if (pwdErr) throw pwdErr;
     }
 
     // Resolve role first (handles admins, instructors, and students cleanly)
@@ -276,14 +294,14 @@ function LoginForm() {
       const raw = err instanceof Error ? err.message : "Could not sign in";
       setError(
         raw.toLowerCase().includes("invalid login")
-          ? "Incorrect email or password. Use 'Forgot password?' or sign in via 6-Digit Email OTP if you haven't created a password yet."
+          ? "Incorrect email or password. Use 'Forgot password?' or sign in via Email OTP if you haven't created a password yet."
           : raw,
       );
     }
   }
 
-  // 3. Send 6-Digit Email OTP (for Signup with Password OR Quick OTP Login)
-  async function sendEmailOtpFlow(flowMode: "signup" | "otp_login") {
+  // 3. Send Email Magic Link & OTP (unified for new & returning accounts)
+  async function sendEmailOtpFlow() {
     setError("");
     setInfoMsg("");
     const cleanEmail = email.trim().toLowerCase();
@@ -292,37 +310,20 @@ function LoginForm() {
       return;
     }
 
-    if (flowMode === "signup") {
-      if (!name.trim()) {
-        setError("Enter full name.");
-        return;
-      }
-      const { normalizeIndianPhone } = await import("@/lib/utils/format");
-      if (!/^[6-9]\d{9}$/.test(normalizeIndianPhone(phone))) {
-        setError("Enter a valid 10-digit Indian mobile number.");
-        return;
-      }
-      if (newPassword.length < 6) {
-        setError("Create a password of at least 6 characters.");
-        return;
-      }
-    }
-
     if (!termsAccepted) {
-      setPostAcceptAction(flowMode === "signup" ? "submit_signup" : "submit_otp");
+      setPostAcceptAction("submit_otp");
       setTermsModalOpen(true);
       return;
     }
 
     setIsLoading(true);
     try {
-      const { error: otpErr } = await supabase.auth.signInWithOtp({
+      const implicitClient = createImplicitAuthClient();
+      const { error: otpErr } = await implicitClient.auth.signInWithOtp({
         email: cleanEmail,
         options: {
           shouldCreateUser: true,
-          emailRedirectTo: `${window.location.origin}/api/auth/callback?next=${encodeURIComponent(
-            flowMode === "signup" ? "/login?mode=complete-signup" : "/student",
-          )}`,
+          emailRedirectTo: `${window.location.origin}/auth/confirm`,
         },
       });
       if (otpErr) throw otpErr;
@@ -337,7 +338,7 @@ function LoginForm() {
     }
   }
 
-  // 4. Verify 6-Digit Email OTP
+  // 4. Verify Email OTP
   async function handleVerifyOtp(e: React.FormEvent) {
     e.preventDefault();
     setError("");
@@ -361,7 +362,7 @@ function LoginForm() {
 
       await finalizeAuthenticatedNavigation({
         recordTerms: termsAccepted,
-        saveNewPassword: mode === "signup" ? newPassword : newPassword || undefined,
+        saveNewPassword: newPassword || undefined,
         phoneValue: phone,
         nameValue: name,
       });
@@ -384,15 +385,14 @@ function LoginForm() {
     }
     setIsLoading(true);
     try {
-      const { error: recErr } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo: `${window.location.origin}/api/auth/callback?next=${encodeURIComponent(
-          "/login?mode=reset-password",
-        )}`,
+      const implicitClient = createImplicitAuthClient();
+      const { error: recErr } = await implicitClient.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: `${window.location.origin}/auth/confirm`,
       });
       if (recErr) throw recErr;
       setRecoverySent(true);
       setInfoMsg(
-        `Password reset instructions sent to ${cleanEmail}. Enter the 6-digit recovery code OR click the reset link in your email.`,
+        `Password reset instructions sent to ${cleanEmail}. Enter the recovery code OR click the reset link in your email.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send password reset email");
@@ -405,8 +405,8 @@ function LoginForm() {
   async function handleRecoveryOtpReset(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    if (otp.trim().length !== 6) {
-      setError("Enter the 6-digit recovery code from your email.");
+    if (otp.trim().length < 6 || otp.trim().length > 8) {
+      setError("Enter the 6–8 digit recovery code from your email.");
       return;
     }
     if (newPassword.length < 6) {
@@ -480,14 +480,18 @@ function LoginForm() {
 
     try {
       triggerActionLoader("Saving account · Preparing your portal…");
+      if (newPassword && newPassword.length >= 6) {
+        const { error: pwdErr } = await supabase.auth.updateUser({ password: newPassword });
+        if (pwdErr) throw pwdErr;
+      }
       await recordTermsAcceptance("student");
       const res = await completeStudentOnboarding(cleanedPhone, name.trim() || undefined);
       if (!res.success) {
         throw new Error(res.error || "Failed to save phone number");
       }
-      if (newPassword && newPassword.length >= 6) {
-        await supabase.auth.updateUser({ password: newPassword });
-      }
+      try {
+        sessionStorage.removeItem(DRAFT_KEY);
+      } catch {}
       router.replace("/student");
       router.refresh();
     } catch (err) {
@@ -504,13 +508,11 @@ function LoginForm() {
         ? "Set new password"
         : step === "otp_verify"
           ? "Verify email code"
-          : mode === "signup"
-            ? "Create account"
-            : mode === "forgot"
-              ? "Reset password"
-              : mode === "otp_login"
-                ? "Email OTP login"
-                : "Portal sign in";
+          : mode === "forgot"
+            ? "Reset password"
+            : mode === "otp_login"
+              ? "Magic link & OTP"
+              : "Portal sign in";
 
   const eyebrow =
     step === "phone_prompt"
@@ -544,10 +546,10 @@ function LoginForm() {
       ) : (
         <>
           {step === "main" && (
-            <div className="space-y-4">
-              {/* Top Mode Switcher */}
+            <div className="space-y-4" data-hydrated={isHydrated ? "true" : "false"}>
+              {/* Top Mode Switcher: Password vs Magic Link / OTP */}
               {mode !== "forgot" && (
-                <div className="grid grid-cols-3 rounded-lg border border-line bg-canvas-muted p-1 text-xs font-bold">
+                <div className="grid grid-cols-2 rounded-lg border border-line bg-canvas-muted p-1 text-xs font-bold">
                   <button
                     type="button"
                     onClick={() => {
@@ -572,20 +574,7 @@ function LoginForm() {
                       mode === "otp_login" ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink"
                     }`}
                   >
-                    Email OTP
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode("signup");
-                      setError("");
-                      setInfoMsg("");
-                    }}
-                    className={`py-2 rounded-md transition-colors cursor-pointer ${
-                      mode === "signup" ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink"
-                    }`}
-                  >
-                    First-Time Setup
+                    Magic Link / OTP
                   </button>
                 </div>
               )}
@@ -665,27 +654,27 @@ function LoginForm() {
 
                   {error && <p className="text-xs text-danger leading-relaxed">{error}</p>}
 
-                  <Button type="submit" className="w-full" disabled={isLoading || oauthLoading} isLoading={isLoading}>
+                  <Button type="submit" className="w-full" disabled={!isHydrated || isLoading || oauthLoading} isLoading={isLoading}>
                     Sign in <ArrowRight className="w-3.5 h-3.5" />
                   </Button>
                 </form>
               )}
 
-              {/* MODE: Quick 6-Digit Email OTP Sign In */}
+              {/* MODE: Unified Magic Link & Email OTP */}
               {mode === "otp_login" && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    sendEmailOtpFlow("otp_login");
+                    sendEmailOtpFlow();
                   }}
                   className="space-y-4"
                 >
                   <p className="text-xs text-ink-2">
-                    Works for returning Students &amp; Instructors. We&apos;ll send a 6-digit verification code to your email.
+                    Works for both new &amp; returning accounts. We&apos;ll email you a 1-click magic link and verification code.
                   </p>
                   <Input
                     type="email"
-                    label="Registered Email"
+                    label="Email Address"
                     autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -717,107 +706,8 @@ function LoginForm() {
 
                   {error && <p className="text-xs text-danger leading-relaxed">{error}</p>}
 
-                  <Button type="submit" className="w-full" disabled={isLoading || oauthLoading} isLoading={isLoading}>
-                    {termsAccepted ? "Send 6-Digit OTP" : "Read Terms & Send OTP"} <ArrowRight className="w-3.5 h-3.5" />
-                  </Button>
-                </form>
-              )}
-
-              {/* MODE: First-Time Setup / Sign Up (Name, Email, Phone, Create Password, Mandatory Terms) */}
-              {mode === "signup" && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    sendEmailOtpFlow("signup");
-                  }}
-                  className="space-y-3.5"
-                >
-                  <Input
-                    type="text"
-                    label="Full Name *"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Student or Instructor full name"
-                    required
-                  />
-                  <Input
-                    type="email"
-                    label="Email Address *"
-                    autoComplete="username"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    required
-                  />
-                  <div>
-                    <label className="text-xs font-medium text-ink-2 mb-1 block">
-                      Mobile / WhatsApp Number <span className="text-danger">*</span>
-                    </label>
-                    <div className="flex items-stretch">
-                      <span className="text-sm text-ink-2 bg-canvas-muted px-3 inline-flex items-center border border-line border-r-0 rounded-l-md font-mono">
-                        +91
-                      </span>
-                      <input
-                        type="tel"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="90529 80859"
-                        required
-                        className="flex-1 min-h-11 bg-canvas-muted border border-line rounded-r-md px-3.5 text-sm text-ink focus:outline-none focus:border-bl/60"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-xs font-medium text-ink-2 mb-1 block">Create Password (min. 6 chars) *</label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? "text" : "password"}
-                        autoComplete="new-password"
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="Create your portal password"
-                        minLength={6}
-                        required
-                        className="w-full min-h-11 bg-canvas-muted border border-line rounded-md px-3.5 pr-10 text-sm text-ink focus:outline-none focus:border-bl/60"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((v) => !v)}
-                        aria-label={showPassword ? "Hide password" : "Show password"}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink cursor-pointer"
-                      >
-                        {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="rounded-lg border border-line bg-canvas-muted p-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs text-ink-2">
-                      {termsAccepted ? (
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
-                          <CheckCircle2 size={14} /> Terms Read &amp; Accepted
-                        </span>
-                      ) : (
-                        <span className="font-medium">Mandatory: Read &amp; Accept Terms *</span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPostAcceptAction("submit_signup");
-                        setTermsModalOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1 text-xs font-bold text-bl hover:underline cursor-pointer"
-                    >
-                      <FileText size={12} /> {termsAccepted ? "Review Terms" : "Open Terms"}
-                    </button>
-                  </div>
-
-                  {error && <p className="text-xs text-danger leading-relaxed">{error}</p>}
-
-                  <Button type="submit" className="w-full" disabled={isLoading || oauthLoading} isLoading={isLoading}>
-                    {termsAccepted ? "Verify Email with 6-Digit OTP" : "Read Terms & Continue"}{" "}
-                    <ArrowRight className="w-3.5 h-3.5" />
+                  <Button type="submit" className="w-full" disabled={!isHydrated || isLoading || oauthLoading} isLoading={isLoading}>
+                    {termsAccepted ? "Send Magic Link & OTP" : "Read Terms & Continue"} <ArrowRight className="w-3.5 h-3.5" />
                   </Button>
                 </form>
               )}
@@ -835,7 +725,7 @@ function LoginForm() {
                       placeholder="you@example.com"
                       required
                     />
-                    <Button type="submit" className="w-full" disabled={isLoading} isLoading={isLoading}>
+                    <Button type="submit" className="w-full" disabled={!isHydrated || isLoading} isLoading={isLoading}>
                       {recoverySent ? "Resend Reset Code / Link" : "Send Reset Code & Link"}
                     </Button>
                   </form>
@@ -849,28 +739,43 @@ function LoginForm() {
                   {recoverySent && (
                     <form onSubmit={handleRecoveryOtpReset} className="space-y-3 pt-2 border-t border-line">
                       <p className="text-xs font-semibold text-ink">
-                        Have a 6-digit recovery code? Enter it below with your new password:
+                        Have a recovery code? Enter it below with your new password:
                       </p>
                       <input
                         type="text"
                         inputMode="numeric"
                         autoComplete="one-time-code"
-                        pattern="\d{6}"
-                        maxLength={6}
+                        pattern="\d{6,8}"
+                        maxLength={8}
                         value={otp}
-                        onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                        placeholder="6-digit OTP"
-                        className="w-full min-h-11 bg-canvas-muted border border-line rounded-md px-3.5 text-center font-mono tracking-[0.3em] text-lg text-ink"
+                        onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                        placeholder="6–8 digit OTP"
+                        className="w-full min-h-11 bg-canvas-muted border border-line rounded-md px-3.5 text-center font-mono tracking-[0.25em] text-lg text-ink"
                       />
-                      <Input
-                        type={showPassword ? "text" : "password"}
-                        label="New Password (min. 6 chars)"
-                        autoComplete="new-password"
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        minLength={6}
-                        required
-                      />
+                      <div>
+                        <label className="text-xs font-medium text-ink-2 mb-1 block">
+                          New Password (min. 6 chars)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showPassword ? "text" : "password"}
+                            autoComplete="new-password"
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            minLength={6}
+                            required
+                            className="w-full min-h-11 bg-canvas-muted border border-line rounded-md px-3.5 pr-10 text-sm text-ink focus:outline-none focus:border-bl/60"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((v) => !v)}
+                            aria-label={showPassword ? "Hide password" : "Show password"}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink cursor-pointer"
+                          >
+                            {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                        </div>
+                      </div>
                       <Input
                         type={showPassword ? "text" : "password"}
                         label="Confirm New Password"
@@ -953,7 +858,7 @@ function LoginForm() {
                   Sent verification code to <span className="font-semibold text-ink">{email}</span>
                 </p>
                 <p className="text-[11px] text-ink-3">
-                  Enter the 6-digit OTP below (or click the confirmation link in your email if shown).
+                  Enter the verification code below (or click the magic link in your email).
                 </p>
               </div>
 
@@ -961,18 +866,18 @@ function LoginForm() {
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                pattern="\d{6}"
-                maxLength={6}
+                pattern="\d{6,8}"
+                maxLength={8}
                 value={otp}
-                onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                placeholder="000000"
-                className="w-full min-h-12 bg-canvas-muted border border-line rounded-md px-4 text-ink text-center text-2xl tracking-[0.4em] font-mono focus:outline-none focus:border-bl/60 focus:ring-2 focus:ring-bl/20"
+                onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                placeholder="Verification code"
+                className="w-full min-h-12 bg-canvas-muted border border-line rounded-md px-4 text-ink text-center text-2xl tracking-[0.3em] font-mono focus:outline-none focus:border-bl/60 focus:ring-2 focus:ring-bl/20"
                 autoFocus
               />
 
               {error && <p className="text-xs text-danger leading-relaxed">{error}</p>}
 
-              <Button type="submit" className="w-full" disabled={isLoading || otp.length !== 6} isLoading={isLoading}>
+              <Button type="submit" className="w-full" disabled={isLoading || otp.length < 6} isLoading={isLoading}>
                 Verify Code &amp; Sign In
               </Button>
 
@@ -980,7 +885,7 @@ function LoginForm() {
                 <button
                   type="button"
                   disabled={resendCooldown > 0 || isLoading}
-                  onClick={() => sendEmailOtpFlow(mode === "signup" ? "signup" : "otp_login")}
+                  onClick={() => sendEmailOtpFlow()}
                   className="text-bl font-semibold hover:underline disabled:opacity-50 cursor-pointer"
                 >
                   {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend OTP"}
@@ -1043,6 +948,18 @@ function LoginForm() {
               <Button type="submit" className="w-full" disabled={isLoading} isLoading={isLoading}>
                 Save New Password &amp; Enter Portal
               </Button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStep("main");
+                  setMode("signin");
+                  setError("");
+                  setInfoMsg("");
+                }}
+                className="w-full text-xs text-ink-3 hover:text-ink py-1 cursor-pointer"
+              >
+                &larr; Back to Portal Sign In
+              </button>
             </form>
           )}
 
@@ -1084,6 +1001,31 @@ function LoginForm() {
                     className="flex-1 min-h-11 bg-canvas-muted border border-line rounded-r-md px-3.5 text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:border-bl/50"
                     autoFocus
                   />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-ink-2 mb-1.5 block">
+                  Create Password <span className="text-ink-3">(optional, min. 6 chars — for password login next time)</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Optional portal password"
+                    minLength={6}
+                    className="w-full min-h-11 bg-canvas-muted border border-line rounded-md px-3.5 pr-10 text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:border-bl/50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
                 </div>
               </div>
 
@@ -1138,37 +1080,15 @@ function LoginForm() {
                 options: { redirectTo: `${window.location.origin}/api/auth/callback` },
               });
             }, 50);
-          } else if (pending === "submit_signup") {
-            setTimeout(() => {
-              setIsLoading(true);
-              supabase.auth
-                .signInWithOtp({
-                  email: email.trim().toLowerCase(),
-                  options: {
-                    shouldCreateUser: true,
-                    emailRedirectTo: `${window.location.origin}/api/auth/callback?next=${encodeURIComponent("/login?mode=complete-signup")}`,
-                  },
-                })
-                .then(({ error: otpErr }) => {
-                  setIsLoading(false);
-                  if (otpErr) setError(otpErr.message);
-                  else {
-                    setOtpFlowType("email");
-                    setOtp("");
-                    setStep("otp_verify");
-                    setResendCooldown(45);
-                  }
-                });
-            }, 50);
           } else if (pending === "submit_otp") {
             setTimeout(() => {
               setIsLoading(true);
-              supabase.auth
-                .signInWithOtp({
+              createImplicitAuthClient()
+                .auth.signInWithOtp({
                   email: email.trim().toLowerCase(),
                   options: {
                     shouldCreateUser: true,
-                    emailRedirectTo: `${window.location.origin}/api/auth/callback?next=${encodeURIComponent("/student")}`,
+                    emailRedirectTo: `${window.location.origin}/auth/confirm`,
                   },
                 })
                 .then(({ error: otpErr }) => {

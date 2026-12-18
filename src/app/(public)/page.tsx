@@ -64,10 +64,16 @@ export default async function HomePage(props: {
   searchParams?: Promise<{ code?: string; token_hash?: string; type?: string; next?: string; error?: string }>;
 }) {
   const searchParams = props.searchParams ? await props.searchParams : {};
-  if (searchParams?.code || searchParams?.token_hash) {
+  if (searchParams?.token_hash) {
     const cb = new URLSearchParams();
-    if (searchParams.code) cb.set('code', searchParams.code);
-    if (searchParams.token_hash) cb.set('token_hash', searchParams.token_hash);
+    cb.set('token_hash', searchParams.token_hash);
+    if (searchParams.type) cb.set('type', searchParams.type);
+    if (searchParams.next) cb.set('next', searchParams.next);
+    redirect(`/auth/confirm?${cb.toString()}`);
+  }
+  if (searchParams?.code) {
+    const cb = new URLSearchParams();
+    cb.set('code', searchParams.code);
     if (searchParams.type) cb.set('type', searchParams.type);
     if (searchParams.next) cb.set('next', searchParams.next);
     redirect(`/api/auth/callback?${cb.toString()}`);

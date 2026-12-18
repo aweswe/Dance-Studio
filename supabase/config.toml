@@ -4,11 +4,13 @@
 project_id = "pndbazmwnbqzkwwmmgaf"
 
 [auth]
-site_url = "http://localhost:3000"
+site_url = "https://www.rhythmzzdance.com"
 additional_redirect_urls = [
+  "https://www.rhythmzzdance.com/**",
+  "https://rhythmzzdance.com/**",
+  "http://localhost:4000/**",
+  "http://127.0.0.1:4000/**",
+  "http://localhost:3050/**",
+  "http://127.0.0.1:3050/**",
   "http://localhost:3000/**",
-  "http://localhost:3000/api/auth/callback",
-  "http://127.0.0.1:3000/api/auth/callback",
-  "https://rhythmzz.in/**",
-  "https://rhythmzz.in/api/auth/callback",
 ]

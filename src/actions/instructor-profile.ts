@@ -40,23 +40,39 @@ export async function sendInstructorPasswordReset() {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user?.email) return { success: false, error: 'No email on account' };
 
-  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://rhythmzzdance.com';
+  const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.rhythmzzdance.com').replace(/\/$/, '');
 
-  // 1. Dispatch official Supabase reset password email
-  const { error } = await supabase.auth.resetPasswordForEmail(user.email, {
-    redirectTo: `${siteUrl}/login`,
+  // 1. Dispatch password reset email using stateless implicit client so the
+  // recovery link/OTP works across any browser or device via /auth/confirm.
+  const { createClient: createSupabaseClient } = await import('@supabase/supabase-js');
+  const implicitClient = createSupabaseClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder-project.supabase.co',
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-anon-key-for-build-prerendering',
+    {
+      auth: {
+        flowType: 'implicit',
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    },
+  );
+  const { error } = await implicitClient.auth.resetPasswordForEmail(user.email, {
+    redirectTo: `${siteUrl}/auth/confirm`,
   });
 
-  // 2. Also generate backup direct recovery link via admin
+  // 2. Also generate backup direct recovery link via admin on Rhythmzz's domain
   let directLink: string | null = null;
   try {
     const admin = createAdminSupabase();
     const { data: linkData } = await admin.auth.admin.generateLink({
       type: 'recovery',
       email: user.email,
-      options: { redirectTo: `${siteUrl}/login` },
+      options: { redirectTo: `${siteUrl}/auth/confirm` },
     });
-    if (linkData?.properties?.action_link) {
+    if (linkData?.properties?.hashed_token) {
+      directLink = `${siteUrl}/auth/confirm?token_hash=${encodeURIComponent(linkData.properties.hashed_token)}&type=recovery`;
+    } else if (linkData?.properties?.action_link) {
       directLink = linkData.properties.action_link;
     }
   } catch {

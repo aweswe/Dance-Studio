@@ -7,15 +7,36 @@ import type { Database } from '@/lib/supabase/types';
 export async function GET(request: Request) {
   const { searchParams, origin: reqOrigin } = new URL(request.url);
   const code = searchParams.get('code');
-  const tokenHash = searchParams.get('token_hash');
-  const otpType = searchParams.get('type') as EmailOtpType | null;
-  const nextRaw = searchParams.get('next');
+  let tokenHash = searchParams.get('token_hash') || searchParams.get('token');
+  let otpType = searchParams.get('type') as EmailOtpType | null;
+  const errDesc = searchParams.get('error_description') || searchParams.get('error');
+  let nextRaw = searchParams.get('next');
+
+  // Recover token_hash/type if an upstream template appended `?token_hash=...` after an existing `?next=...`
+  if (!tokenHash && nextRaw && nextRaw.includes('?token_hash=')) {
+    const [cleanNext, embeddedQuery] = nextRaw.split('?');
+    nextRaw = cleanNext;
+    const embedded = new URLSearchParams(embeddedQuery);
+    tokenHash = embedded.get('token_hash') || embedded.get('token');
+    if (!otpType) otpType = embedded.get('type') as EmailOtpType | null;
+  }
+
   const safeNext = nextRaw && nextRaw.startsWith('/') && !nextRaw.startsWith('//') ? nextRaw : null;
 
   // Accurately resolve public origin behind reverse proxies / Vercel
   const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
-  const proto = request.headers.get('x-forwarded-proto') || (host?.includes('localhost') ? 'http' : 'https');
+  const isLocalHost = Boolean(host && (host.includes('localhost') || host.startsWith('127.0.0.1')));
+  const proto = request.headers.get('x-forwarded-proto') || (isLocalHost ? 'http' : 'https');
   const origin = host ? `${proto}://${host}` : reqOrigin;
+
+  const errorPage = safeNext?.startsWith('/admin-login') ? '/admin-login' : '/login';
+
+  if (errDesc && !code && !tokenHash) {
+    const modeSuffix = otpType === 'recovery' ? '&mode=forgot' : '';
+    return NextResponse.redirect(
+      `${origin}${errorPage}?error=${encodeURIComponent(errDesc)}${modeSuffix}`,
+    );
+  }
 
   if (code || (tokenHash && otpType)) {
     const cookieStore = await cookies();
@@ -136,7 +157,19 @@ export async function GET(request: Request) {
       });
       return response;
     }
+
+    if (authError?.message?.toLowerCase().includes('code verifier')) {
+      return NextResponse.redirect(
+        `${origin}${errorPage}?error=${encodeURIComponent(
+          'This verification link was opened in a different browser or session. Please enter the email OTP code or request a fresh reset link here.',
+        )}`,
+      );
+    }
   }
 
-  return NextResponse.redirect(`${origin}/login?error=${encodeURIComponent('Verification link expired or invalid. Please use a fresh 6-digit OTP or request a new link.')}`);
+  return NextResponse.redirect(
+    `${origin}${errorPage}?error=${encodeURIComponent(
+      'Verification link expired or invalid. Please use a fresh email OTP code or request a new link.',
+    )}`,
+  );
 }

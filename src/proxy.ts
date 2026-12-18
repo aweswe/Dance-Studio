@@ -179,8 +179,29 @@ export async function proxy(request: NextRequest) {
     if (request.method !== "GET" || request.headers.has("next-action")) {
       return response;
     }
+
+    const sp = request.nextUrl.searchParams;
+
+    // Forward token_hash / code callbacks server-side before browser client JS races on PKCE code exchange
+    if (sp.has("token_hash")) {
+      const confirmUrl = request.nextUrl.clone();
+      confirmUrl.pathname = "/auth/confirm";
+      if (!confirmUrl.searchParams.has("next") && pathname === "/admin-login" && sp.get("type") === "recovery") {
+        confirmUrl.searchParams.set("next", "/admin-login?mode=reset-password");
+      }
+      return NextResponse.redirect(confirmUrl);
+    }
+
+    if (sp.has("code")) {
+      const cbUrl = request.nextUrl.clone();
+      cbUrl.pathname = "/api/auth/callback";
+      if (!cbUrl.searchParams.has("next") && pathname === "/admin-login" && sp.get("type") === "recovery") {
+        cbUrl.searchParams.set("next", "/admin-login?mode=reset-password");
+      }
+      return NextResponse.redirect(cbUrl);
+    }
+
     if (user) {
-      const sp = request.nextUrl.searchParams;
       const mode = sp.get("mode");
       const onboardingStep = sp.get("step");
       const isAuthFlowInProgress =

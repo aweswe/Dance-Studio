@@ -456,3 +456,59 @@ export async function completePostPaymentSetup(input: {
   revalidatePath('/student');
   return { success: true, email: resolvedEmail };
 }
+
+/**
+ * Verifies whether an email belongs to an active Academy instructor or staff/admin
+ * before dispatching an OTP/magic-link from `/admin-login`.
+ * Allows Google-only or pre-registered instructors to receive OTPs safely.
+ */
+export async function checkStaffEmailAllowed(email: string): Promise<{
+  allowed: boolean;
+  role?: 'admin' | 'instructor';
+  error?: string;
+}> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return { allowed: false, error: 'Enter a valid staff or instructor email address.' };
+  }
+
+  const { headers } = await import('next/headers');
+  const { rateLimit, clientIp } = await import('@/lib/rate-limit');
+  const ip = clientIp(await headers());
+  const ok = await rateLimit(`staff-otp-check:${ip}`, { limit: 15, windowMs: 15 * 60 * 1000 });
+  if (!ok) {
+    return { allowed: false, error: 'Too many attempts. Please wait a few minutes and try again.' };
+  }
+
+  const admin = createAdminSupabase();
+
+  const { data: inst } = await (admin as any)
+    .from('instructors')
+    .select('id, is_active')
+    .ilike('email', cleanEmail)
+    .maybeSingle();
+
+  if (inst && inst.is_active !== false) {
+    return { allowed: true, role: 'instructor' };
+  }
+
+  const { data: usersPage } = await admin.auth.admin.listUsers({ page: 1, perPage: 500 });
+  const authUser = usersPage?.users?.find((u) => u.email?.toLowerCase() === cleanEmail);
+
+  if (authUser) {
+    const { data: roleRow } = await (admin as any)
+      .from('users')
+      .select('role')
+      .eq('id', authUser.id)
+      .maybeSingle();
+
+    if (roleRow?.role === 'admin' || roleRow?.role === 'instructor') {
+      return { allowed: true, role: roleRow.role };
+    }
+  }
+
+  return {
+    allowed: false,
+    error: 'This email is not registered as Academy staff or instructor. Ask studio administration to add your email first.',
+  };
+}

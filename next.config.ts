@@ -1,7 +1,14 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
-  allowedDevOrigins: ['127.0.0.1', 'localhost', '127.0.0.1:3050', 'localhost:3050'],
+  allowedDevOrigins: [
+    '127.0.0.1',
+    'localhost',
+    '127.0.0.1:3050',
+    'localhost:3050',
+    '127.0.0.1:4000',
+    'localhost:4000',
+  ],
   images: {
     formats: ['image/avif', 'image/webp'],
     dangerouslyAllowSVG: true,
