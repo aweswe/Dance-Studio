@@ -30,7 +30,7 @@ export default async function StudentsPage() {
 
   const { data: students } = await supabase
     .from("students")
-    .select("id, name, student_id_display, phone, programme:programmes(slug), batch(name, days), kuchipudi_progress(current_level, modules_completed)")
+    .select("id, name, student_id_display, phone, programme:programmes(slug), batch:batches(name, days), kuchipudi_progress(current_level, modules_completed)")
     .in("batch_id", batchIds.length > 0 ? batchIds : ["00000000-0000-0000-0000-000000000000"])
     .order("name");
 

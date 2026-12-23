@@ -51,7 +51,7 @@ export function PaymentHistory({ payments }: PaymentHistoryProps) {
             </tr>
           ) : (
             payments.map((payment) => {
-              const isConfirmed = payment.status === "confirmed" || !payment.status;
+              const isConfirmed = payment.status === "confirmed";
               const isRejected = payment.status === "rejected";
               const methodLabel =
                 payment.source === "upi_offline"
