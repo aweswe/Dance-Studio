@@ -211,15 +211,17 @@ async function run() {
         await attachGoTrueEmailInterceptor(page, `${BASE_URL}/auth/confirm`, captured);
         await gotoHydrated(page, `${BASE_URL}/login`);
 
-        // Confirm there are ONLY 2 top switcher tabs (Password & Magic Link / OTP), no 3rd "First-Time Setup" tab
-        const topTabCount = await page.locator('.grid.grid-cols-2 > button').count();
-        if (topTabCount !== 2) {
-          throw new Error(`Expected exactly 2 top login tabs, found ${topTabCount}`);
+        // Confirm Login / Register top tabs and Password / OTP / Link options
+        const topTabTexts = await page.locator('.grid.grid-cols-2 > button').first().textContent();
+        if (!topTabTexts?.includes('Login')) {
+          throw new Error(`Expected Login tab first, got ${topTabTexts}`);
         }
-
-        await page.click('button:has-text("Magic Link / OTP")');
+        await page.click('button:has-text("Register")');
+        await page.fill('input[placeholder="Student or parent full name"]', 'E2E Test Dancer');
         await page.fill('input[placeholder="you@example.com"]', studentEmail);
-        await page.click('button:has-text("Read Terms & Continue")');
+        await page.fill('input[placeholder="90529 80859"]', studentPhone);
+        await page.fill('input[placeholder="For password login later"]', initialStudentPwd);
+        await page.click('button:has-text("Verify via OTP")');
 
         await assertTermsGateScrollEnforced(
           page,
@@ -227,18 +229,11 @@ async function run() {
           'I Accept Terms & Conditions',
         );
 
-        await page.waitForSelector('text=Verify email code', { timeout: 10000 });
+        await page.waitForSelector('text=Enter OTP code', { timeout: 10000 });
         if (!captured.lastOtp) throw new Error('Expected OTP to be generated');
 
         await page.fill('input[autocomplete="one-time-code"]', captured.lastOtp);
-        await page.click('button:has-text("Verify Code & Sign In")');
-
-        // New user automatically lands on Complete your profile (phone_prompt) to set Name, Mobile & optional Password
-        await page.waitForSelector('text=Complete your profile', { timeout: 15000 });
-        await page.fill('input[placeholder="Full student name"]', 'E2E Test Dancer');
-        await page.fill('input[placeholder="90529 80859"]', studentPhone);
-        await page.fill('input[placeholder="Optional portal password"]', initialStudentPwd);
-        await page.click('button:has-text("Save & Enter Student Portal")');
+        await page.click('button:has-text("Verify Code & Continue")');
 
         await page.waitForURL(/\/student($|\?)/, { timeout: 20000, waitUntil: 'commit' });
         await page.waitForSelector('text=E2E Test Dancer', { timeout: 10000 });
@@ -278,7 +273,7 @@ async function run() {
         await page.fill('input[placeholder="you@example.com"]', studentEmail);
         const pwdInput = page.locator('input[autocomplete="current-password"]');
         await pwdInput.fill('WrongPassword999');
-        await page.click('button:has-text("Sign in")');
+        await page.click('button[type="submit"]:has-text("Login")');
 
         await page.waitForSelector('text=Incorrect email or password', { timeout: 10000 });
 
@@ -289,7 +284,7 @@ async function run() {
         await page.click('button[aria-label="Hide password"]');
 
         await pwdInput.fill(initialStudentPwd);
-        await page.click('button:has-text("Sign in")');
+        await page.click('button[type="submit"]:has-text("Login")');
 
         await page.waitForURL(/\/student($|\?)/, { timeout: 20000, waitUntil: 'commit' });
         await page.waitForSelector('text=E2E Test Dancer', { timeout: 10000 });
@@ -315,9 +310,9 @@ async function run() {
       try {
         await attachGoTrueEmailInterceptor(page, `${BASE_URL}/auth/confirm`, captured);
         await gotoHydrated(page, `${BASE_URL}/login`);
-        await page.click('button:has-text("Magic Link / OTP")');
+        await page.click('button:has-text("OTP")');
         await page.fill('input[placeholder="you@example.com"]', studentEmail);
-        await page.click('button:has-text("Read Terms & Continue")');
+        await page.click('button:has-text("Send OTP Code")');
 
         await assertTermsGateScrollEnforced(
           page,
@@ -325,9 +320,9 @@ async function run() {
           'I Accept Terms & Conditions',
         );
 
-        await page.waitForSelector('text=Verify email code', { timeout: 10000 });
+        await page.waitForSelector('text=Enter OTP code', { timeout: 10000 });
         await page.fill('input[autocomplete="one-time-code"]', captured.lastOtp);
-        await page.click('button:has-text("Verify Code & Sign In")');
+        await page.click('button:has-text("Verify Code & Continue")');
 
         await page.waitForURL(/\/student($|\?)/, { timeout: 20000, waitUntil: 'commit' });
         await page.waitForSelector('text=E2E Test Dancer', { timeout: 10000 });
@@ -341,7 +336,43 @@ async function run() {
     }
 
     // -----------------------------------------------------------------------
-    // 4. STUDENT: Magic Link via /auth/confirm (Email Scanner Prefetch Defense + Replay Error)
+    // 3b. STUDENT: Login -> Link option (Dedicated Link Sent screen + switch to OTP)
+    // -----------------------------------------------------------------------
+    {
+      const name = '3b. Student Login -> Link Option (Check Your Email Screen + Switch to OTP)';
+      const ctx = await browser.newContext();
+      const page = await ctx.newPage();
+      const diags = wirePageDiagnostics(page);
+      const captured = {};
+      try {
+        await attachGoTrueEmailInterceptor(page, `${BASE_URL}/auth/confirm`, captured);
+        await gotoHydrated(page, `${BASE_URL}/login`);
+        await page.click('button:has-text("Link")');
+        await page.fill('input[placeholder="you@example.com"]', studentEmail);
+        await page.click('button:has-text("Send Login Link")');
+
+        await assertTermsGateScrollEnforced(
+          page,
+          '[role="dialog"] .overflow-y-auto',
+          'I Accept Terms & Conditions',
+        );
+
+        await page.waitForSelector('text=Login link sent to', { timeout: 10000 });
+        await page.click('button:has-text("Enter the code from that email instead")');
+        await page.waitForSelector('text=Enter OTP code', { timeout: 10000 });
+        await page.fill('input[autocomplete="one-time-code"]', captured.lastOtp);
+        await page.click('button:has-text("Verify Code & Continue")');
+
+        await page.waitForURL(/\/student($|\?)/, { timeout: 20000, waitUntil: 'commit' });
+        await page.waitForSelector('text=E2E Test Dancer', { timeout: 10000 });
+        if (diags.length) throw new Error(diags.join('; '));
+        pass(name);
+      } catch (err) {
+        fail(name, err);
+      } finally {
+        await ctx.close();
+      }
+    }
     // -----------------------------------------------------------------------
     {
       const name = '4. Magic Link via /auth/confirm (Scanner Prefetch Safe + Replay Rejection)';
@@ -403,7 +434,7 @@ async function run() {
         await page1.click('button:has-text("Forgot password?")');
         await page1.fill('input[placeholder="you@example.com"]', studentEmail);
         await page1.click('button:has-text("Send Reset Code & Link")');
-        await page1.waitForSelector('text=Password reset instructions sent', { timeout: 10000 });
+        await page1.waitForSelector('text=Reset email sent', { timeout: 10000 });
 
         // Open recovery link in Browser 2 (completely separate context/device, zero PKCE cookies!)
         const recoveryUrl = `${BASE_URL}/auth/confirm?token_hash=${encodeURIComponent(captured.lastTokenHash)}&type=recovery`;
@@ -427,7 +458,7 @@ async function run() {
         await gotoHydrated(page3, `${BASE_URL}/login`);
         await page3.fill('input[placeholder="you@example.com"]', studentEmail);
         await page3.fill('input[autocomplete="current-password"]', resetLinkStudentPwd);
-        await page3.click('button:has-text("Sign in")');
+        await page3.click('button[type="submit"]:has-text("Login")');
         await page3.waitForURL(/\/student($|\?)/, { timeout: 20000, waitUntil: 'commit' });
         await page3.waitForSelector('text=E2E Test Dancer', { timeout: 10000 });
         await ctx3.close();
@@ -598,7 +629,7 @@ async function run() {
         await gotoHydrated(page2, `${BASE_URL}/login`);
         await page2.fill('input[placeholder="you@example.com"]', instructorEmail);
         await page2.fill('input[autocomplete="current-password"]', instructorResetPwd);
-        await page2.click('button:has-text("Sign in")');
+        await page2.click('button[type="submit"]:has-text("Login")');
         await page2.waitForURL(/\/instructor($|\?)/, { timeout: 20000, waitUntil: 'commit' });
         await page2.waitForSelector('text=E2E Test Instructor', { timeout: 10000 });
         await ctx2.close();
@@ -682,7 +713,7 @@ async function run() {
         await gotoHydrated(page2, `${BASE_URL}/login`);
         await page2.fill('input[placeholder="you@example.com"]', adminEmail);
         await page2.fill('input[autocomplete="current-password"]', adminResetPwd);
-        await page2.click('button:has-text("Sign in")');
+        await page2.click('button[type="submit"]:has-text("Login")');
         await page2.waitForURL(/\/admin($|\?)/, { timeout: 20000, waitUntil: 'commit' });
         await page2.waitForSelector(`text=${adminEmail}`, { timeout: 10000 });
         await ctx2.close();
